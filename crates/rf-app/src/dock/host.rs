@@ -614,7 +614,7 @@ pub fn start_in_middle(cx: &App) -> bool {
     cx.try_global::<Host>().is_some_and(|h| h.prefs.left_centre.is_some() && !h.prefs.apps_left && h.prefs.position == DockEdge::Bottom)
 }
 
-/// Start stands at the right end and the clock at the left one, each island's row running from the right: the interface language is
+/// Start stands at the right end and the clock at the left one, each island's row (the apps too) running from the right: the interface language is
 /// written right to left, as Windows' own taskbar does for it. A dock at the side runs from top to bottom in every language.
 pub fn mirrored(cx: &App) -> bool {
     mirrored_on(dock_edge(cx))

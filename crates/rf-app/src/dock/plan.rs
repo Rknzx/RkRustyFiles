@@ -461,6 +461,26 @@ pub struct DockPicture {
     pub out_of_glass: Vec<[f32; 4]>,
 }
 
+/// Where a span `w` wide that starts at `x` starts when the row `across` long is read from its other end.
+pub fn mirrored_at(x: f32, w: f32, across: f32) -> f32 {
+    across - x - w
+}
+
+impl DockPicture {
+    /// The picture of a right-to-left dock ([`super::host::mirrored`]): the first app at the right end, as on Windows' taskbar. The
+    /// items keep their indices, so only where they are drawn changes; `across` is twice the rest island's centre.
+    pub fn mirrored(mut self, across: f32) -> DockPicture {
+        self.glass[0] = mirrored_at(self.glass[0], self.glass[2], across);
+        for (x, w) in &mut self.items {
+            *x = mirrored_at(*x, *w, across);
+        }
+        for b in &mut self.out_of_glass {
+            b[0] = mirrored_at(b[0], b[2], across);
+        }
+        self
+    }
+}
+
 /// The picture of a frame of the magnification. `baseline` is how far the icons' bottom edges are above the glass's bottom edge.
 pub fn picture(frame: &Frame, slots: &[Slot], margins: [f32; 4], baseline: f32) -> DockPicture {
     let [ml, mt, ..] = margins;
@@ -627,6 +647,23 @@ pub fn icon_sizes_with_small(unit: f32, peak: f32, monitor_scale: f32) -> Vec<u3
 /// The letter a placeholder shows until (or instead of) the app's icon.
 pub fn initial(name: &str) -> String {
     name.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().to_string()).unwrap_or_else(|| "?".to_string())
+}
+
+#[cfg(test)]
+mod mirrored_tests {
+    use super::{DockPicture, mirrored_at};
+
+    #[test]
+    fn a_right_to_left_picture_starts_at_the_right_and_keeps_its_items() {
+        let pic = DockPicture { glass: [10.0, 4.0, 200.0, 60.0], items: vec![(22.0, 40.0), (70.0, 40.0), (130.0, 8.0)], out_of_glass: vec![[22.0, 0.0, 40.0, 4.0]] };
+        // (twice the rest island's centre: a margin of 10 on each side of an island 200 wide)
+        let m = pic.clone().mirrored(220.0);
+        assert_eq!(m.glass, pic.glass, "a glass in the middle stays");
+        assert_eq!(m.items, vec![(158.0, 40.0), (110.0, 40.0), (82.0, 8.0)]);
+        assert_eq!(m.out_of_glass, vec![[158.0, 0.0, 40.0, 4.0]]);
+        assert_eq!(m.mirrored(220.0), pic);
+        assert_eq!(mirrored_at(0.0, 30.0, 100.0), 70.0);
+    }
 }
 
 #[cfg(test)]

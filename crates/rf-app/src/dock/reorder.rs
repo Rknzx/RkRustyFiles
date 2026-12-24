@@ -474,6 +474,21 @@ impl Drag {
 mod tests {
     use super::*;
 
+    #[test]
+    fn an_icon_is_carried_the_same_way_on_a_right_to_left_dock() {
+        // the picture of a mirrored dock: item 0 is the rightmost (`plan::DockPicture::mirrored`)
+        let slots: Vec<(f32, f32)> = (0..7).map(|i| (crate::dock::plan::mirrored_at(i as f32 * 50.0, 40.0, 350.0), 40.0)).collect();
+        assert!(slots[0].0 > slots[1].0);
+        let glass = [0.0, 0.0, 350.0, 60.0];
+        let mut drag = Drag::begin(row(true), 0, slots[0].0 + 20.0, &slots, 0, 0.0).unwrap();
+        // carried leftwards to the second icon's place: it moves on in the pinned order
+        drag.moved(slots[1].0 + 20.0, 30.0, glass, &slots, 0);
+        assert_eq!(drag.target(), 1);
+        assert_eq!(drag.held_x(&slots, 0), slots[1].0, "the icon follows the pointer");
+        assert_eq!(drag.item_x(1, &slots, 0), slots[0].0, "the other one makes room to the right");
+        assert_eq!(drag.finish(true, &slots, 0).drop, Landing::MovePinned { from: 0, to: 1 });
+    }
+
     /// Two pinned apps, two running ones, the separator and two places: `P P R R | B D`.
     fn row(can_pin: bool) -> Vec<Kind> {
         vec![Kind::Pinned, Kind::Pinned, Kind::Running { can_pin }, Kind::Running { can_pin }, Kind::Fixed, Kind::Fixed, Kind::Fixed]

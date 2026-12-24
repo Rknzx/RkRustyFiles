@@ -196,9 +196,11 @@ pub struct MiddleIsland {
     /// Counts the showings of a level: the timer that ends one ends only its own.
     vol_serial: u64,
     rest_items: Vec<(f32, f32)>,
+    /// The width `rest_items` was laid out in: what a mirrored dock's places are mirrored across.
+    rest_width: f32,
     /// What the minimize targets were last told for (see `tell_min_targets`): the glass's place, the unit and whether the dock is
     /// away; `None` asks for a telling.
-    min_told: Option<(i32, i32, i32, u32, bool, bool)>,
+    min_told: Option<(i32, i32, i32, u32, bool, bool, bool)>,
     /// The glass and the icons' boxes as they were drawn last (dock units, the window's coordinates): what a right click is told
     /// "empty glass" or "an icon" by, and where an edge click is routed.
     last_glass: [f32; 4],
@@ -317,6 +319,7 @@ impl MiddleIsland {
             vol_rest: (String::new(), 0.0),
             vol_serial: 0,
             rest_items: Vec::new(),
+            rest_width: 0.0,
             min_told: None,
             last_glass: [0.0; 4],
             last_icons: Vec::new(),
@@ -922,7 +925,8 @@ impl MiddleIsland {
         let unit = host::env_on(self.mon, cx).unit();
         let thin = compact && sq.grow == 0.0;
         let away = host::dock_away_on(self.mon, cx);
-        let now = (glass.left, glass.top, glass.bottom, unit.to_bits(), thin, away);
+        let mirrored = host::mirrored(cx);
+        let now = (glass.left, glass.top, glass.bottom, unit.to_bits(), thin, away, mirrored);
         if self.min_told == Some(now) {
             return;
         }
@@ -945,6 +949,7 @@ impl MiddleIsland {
         } else {
             for (item, &(x, w)) in self.items.iter().zip(spans) {
                 let DockItem::App(a) = item else { continue };
+                let x = if mirrored { plan::mirrored_at(x, w, rest_width) } else { x };
                 let (left, right) = min_target_span(glass.left, x, w, unit);
                 let r = rf_win::dock::layout::edge_axes(rf_win::dock::layout::Rect::new(left, glass.top, right, glass.bottom), edge);
                 targets.extend(a.windows.iter().map(|&h| (h, [r.left, r.top, r.right, r.bottom])));
@@ -961,6 +966,8 @@ impl MiddleIsland {
             && cx.try_global::<Settings>().is_some_and(super::thin::compact_wanted)
             && super::thin::keep_thin_on_hover(self.mon, cx);
         let (x, w) = anchor_span(&self.rest_items, &self.slots, ix, compact_thin, super::thin::squeeze(self.mon, cx), self.width())?;
+        let across = if self.rest_width > 0.0 { self.rest_width } else { self.width() };
+        let x = if host::mirrored(cx) { plan::mirrored_at(x, w, across) } else { x };
         let glass = host::visible_glass_rect_on(self.mon, Kind::Middle, cx)?;
         Some(screen_center_x(if host::vertical(cx) { glass.top } else { glass.left }, x, w, host::env_on(self.mon, cx).unit()))
     }
@@ -1657,9 +1664,10 @@ struct Draw {
 
 impl Render for MiddleIsland {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // (an island places its clicks, its magnification and its region from its left edge: it is not mirrored for a right-to-left
-        // language, as a dock reads the same both ways; `i18n::set`)
+        // (this island places everything itself from its left edge, so the toolkit must not mirror it; for a right-to-left language
+        // the places it works out are mirrored below, `host::mirrored`)
         window.keep_left_to_right(true);
+        let mirrored = host::mirrored(cx);
         let env = host::env_on(self.mon, cx);
         let mon = self.mon;
         let vertical = host::vertical(cx);
@@ -1741,6 +1749,8 @@ impl Render for MiddleIsland {
         };
         let frame = match pointer {
             Some(x) if height > 0.0 && strength != magnify::Strength::Off => {
+                // (the layout below is the unmirrored one: the pointer is looked at in the mirror instead)
+                let x = if mirrored { rest_width - x } else { x };
                 let x = if compact { sq.rest_pointer_x(x, rest_width, &self.slots, &rest) } else { x };
                 magnify::frame(&self.slots, &rest, rest_width, x, height, strength, rest_width + 2.0 * inset.growth)
             }
@@ -1765,6 +1775,8 @@ impl Render for MiddleIsland {
         } else {
             super::thin::picture(&frame, &self.slots, inset.margins, baseline, &sq)
         };
+        let pic = if mirrored { pic.mirrored(2.0 * ml + rest_width) } else { pic };
+        self.rest_width = rest_width;
         if self.rest_items != rest {
             self.min_told = None;
         }
@@ -1971,6 +1983,8 @@ impl Render for MiddleIsland {
                         .items_center()
                         .when(show_title, |d| d.px(u(10.0)).gap(u(8.0)))
                         .when(!show_title, |d| d.justify_center())
+                        // (this window is not mirrored by the toolkit: the icon goes to the title's right by hand)
+                        .when(mirrored && show_title, |d| d.flex_row_reverse())
                         .child(icon_box)
                         .when(show_title, |d| {
                             d.child(
@@ -1980,6 +1994,7 @@ impl Render for MiddleIsland {
                                     .whitespace_nowrap()
                                     .overflow_hidden()
                                     .text_ellipsis()
+                                    .when(mirrored, |d| d.text_right())
                                     .text_size(u(title_size))
                                     .text_color(if in_front { pal.text().hsla() } else { pal.text_secondary().hsla() })
                                     .when(in_front, |d| d.font_weight(gpui::FontWeight::MEDIUM))
@@ -2031,6 +2046,7 @@ impl Render for MiddleIsland {
                             } else {
                                 (w - dw) / 2.0
                             };
+                            let left = if mirrored { plan::mirrored_at(left, dw, w) } else { left };
                             d.child(div().absolute().bottom(u(2.0)).left(u(left)).w(u(dw)).h(u(dh)).rounded_full().bg(color))
                         })
                         .on_mouse_down(MouseButton::Left, cx.listener(move |me, ev: &MouseDownEvent, _, cx| me.item_pressed(ix, ev.position, cx)))
