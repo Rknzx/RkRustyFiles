@@ -1,4 +1,5 @@
 # The original project's workflows are left out here: several run on a schedule and write to the repository.
+# Every push to main is built and tested, then published as a release: that is what the app's update button installs.
 name: Build Windows
 
 on:
@@ -17,16 +18,19 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Release build
         run: cargo build --locked --release -p rf-app -p rf-dialog -p rf-shellguard -p rf-elevate -p rf-launcher
+      - name: Collect files
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory publish, launcher | Out-Null
+          $a = 'target/release'
+          Copy-Item "$a/rustyfiles.exe", "$a/directlook.exe", "$a/rustyfiles-shellguard.exe", "$a/rustyfiles-elevated.exe", "$a/rustyfiles_dialog.dll", LICENSE publish
+          Copy-Item "$a/rustyfiles-launcher.exe" launcher
       - uses: actions/upload-artifact@v4
         with:
           name: rustyfiles-rtl-dock-x64
           path: |
-            target/release/rustyfiles.exe
-            target/release/rustyfiles-shellguard.exe
-            target/release/rustyfiles-elevated.exe
-            target/release/directlook.exe
-            target/release/rustyfiles_dialog.dll
-            LICENSE
+            publish
+            launcher
           if-no-files-found: error
 
   test:
@@ -36,3 +40,38 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Test
         run: cargo test --locked -p rf-app -p rf-win -p rf-core
+
+  release:
+    needs: [build, test]
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    concurrency:
+      group: release
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: rustyfiles-rtl-dock-x64
+      # (above the original's 1.3.4 and higher with every run: an installed copy only takes a higher version)
+      - name: Version
+        id: v
+        shell: pwsh
+        run: '"version=1.3.$(100 + [int]$env:GITHUB_RUN_NUMBER)" | Out-File -Append $env:GITHUB_OUTPUT'
+      - name: Install vpk
+        # same version as the velopack crate in crates/rf-app/Cargo.toml
+        run: dotnet tool install -g vpk --version 1.2.161
+      - name: Previous release (for smaller updates)
+        # (there is none before the first release)
+        continue-on-error: true
+        run: vpk download github --repoUrl https://github.com/${{ github.repository }} --token ${{ github.token }}
+      - name: Pack
+        run: vpk pack -u rustyfiles -v ${{ steps.v.outputs.version }} -p publish -e rustyfiles.exe --packTitle rustyfiles -i crates/rf-app/assets/rustyfiles.ico -s crates/rf-app/assets/splash.gif --splashProgressColor "#ff6a1a" --signParallel 1 --signTemplate "powershell -NoProfile -ExecutionPolicy Bypass -File ${{ github.workspace }}/scripts/vpk-sign.ps1 ${{ github.workspace }}/launcher/rustyfiles-launcher.exe {{file}}"
+      - name: Publish
+        shell: pwsh
+        run: |
+          $files = (Get-ChildItem Releases -File).FullName
+          gh release create "v${{ steps.v.outputs.version }}" $files --repo ${{ github.repository }} --target ${{ github.sha }} --title "${{ steps.v.outputs.version }}" --notes "Built from ${{ github.sha }}" --latest
