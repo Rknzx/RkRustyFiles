@@ -16,12 +16,15 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - name: Release build
-        run: cargo build --locked --release -p rf-app -p rf-dialog
+        run: cargo build --locked --release -p rf-app -p rf-dialog -p rf-shellguard -p rf-elevate -p rf-launcher
       - uses: actions/upload-artifact@v4
         with:
           name: rustyfiles-rtl-dock-x64
           path: |
             target/release/rustyfiles.exe
+            target/release/rustyfiles-shellguard.exe
+            target/release/rustyfiles-elevated.exe
+            target/release/directlook.exe
             target/release/rustyfiles_dialog.dll
             LICENSE
           if-no-files-found: error
