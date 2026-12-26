@@ -244,12 +244,13 @@ fn basis_of(mon: MonId, cx: &App) -> Option<Basis> {
     Some(Basis { scale, work, glass, edge: host::dock_edge(cx), mirrored: host::mirrored(cx) })
 }
 
-/// The height the menu may have (logical px): the room above the island, or beside a vertical dock the work area's height (what
-/// `place_rect` shortens a taller menu to).
+/// The height the menu may have (logical px): the room beside the island (inward from its edge), or beside a vertical dock the work
+/// area's height (what `place_rect` shortens a taller menu to).
 fn room_of(basis: Basis) -> f32 {
     match basis.edge {
         DockEdge::Bottom => room_above(basis.glass.top, basis.work.top, basis.scale, geo::GAP),
-        DockEdge::Right => basis.work.height() as f32 / basis.scale.max(0.01),
+        DockEdge::Top => room_above(basis.work.bottom, basis.glass.bottom, basis.scale, geo::GAP),
+        DockEdge::Right | DockEdge::Left => basis.work.height() as f32 / basis.scale.max(0.01),
     }
 }
 
@@ -621,7 +622,7 @@ impl MenuView {
                 self.finish_chosen(cx);
             }
             Act::TaskManager => {
-                if crate::settings::dock_hypertask() {
+                if crate::settings::other_task_manager() {
                     // The menu has the foreground until its closing animation finishes.
                     cx.spawn(async move |_, cx| {
                         cx.background_executor().timer(Duration::from_millis(u64::from(geo::ANIM_MS) + 60)).await;
@@ -643,7 +644,7 @@ impl MenuView {
                 self.finish_chosen(cx);
             }
             Act::Power => {
-                self.power_items = power::items(power::hibernate_offered());
+                self.power_items = power::items(power::hibernate_offered(), power::switch_user_offered());
                 self.power_hi = 1;
                 self.set_power(PowerMenu::Open, window, cx);
             }
@@ -930,10 +931,12 @@ impl Render for MenuView {
             }
         };
 
+        let font = host::dock_font(cx);
         div()
             .id("sys-menu")
             .relative()
             .size_full()
+            .when_some(font, |d, f| d.font_family(f))
             .bg(fill)
             .text_color(text)
             .text_size(px(13.))
