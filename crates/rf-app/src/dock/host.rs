@@ -468,6 +468,7 @@ struct Dock {
     tucked: bool,
     /// Auto-hide: when the pointer was last over the dock (or a panel of it was open).
     inside_at: Option<Instant>,
+    limit: UpLimit,
     /// Auto-hide's slide ([`slide_tuck`]): counts the slides begun, so that a later one (or a show or hide at once) stops the one under
     /// way; and whether one is under way now (the windows are off their places).
     slide_gen: u32,
@@ -1923,6 +1924,7 @@ pub(super) fn bring_up(mon: MonId, cx: &mut App) {
     }
     dock.tucked = false;
     dock.inside_at = Some(Instant::now());
+    dock.limit = UpLimit::default();
     apply_visibility(mon, cx);
 }
 
@@ -2289,6 +2291,7 @@ fn open_dock(d: &monitors::Display, cx: &mut App) {
         sliding: false,
         slide_each: Vec::new(),
         inside_at: None,
+        limit: UpLimit::default(),
         edge_since: None,
         live_middle_glass: None,
         right_shift: (0, 0),
@@ -2560,6 +2563,7 @@ fn sync_autohide(cx: &mut App) {
                 d.tucked = false;
                 d.inside_at = None;
                 d.edge_since = None;
+                d.limit = UpLimit::default();
             }
         }
         for id in tucked {
@@ -2599,6 +2603,52 @@ fn autohide_decision(tucked: bool, at_edge: bool, near: bool, kept: bool, covere
         return None;
     }
     (now.duration_since(away_since) >= after).then_some(true)
+}
+
+/// The time limit on a dock that auto-hide has up (`Settings::dock_autohide_limit`, against screen burn-in).
+#[derive(Clone, Copy, Debug, Default)]
+struct UpLimit {
+    /// Since when the dock has been up without being used through a panel.
+    up_since: Option<Instant>,
+    /// Put away for its time; true once the pointer has left it since.
+    rested: Option<bool>,
+}
+
+/// What the time limit says about one dock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Timed {
+    /// Nothing: [`autohide_decision`] decides.
+    Usual,
+    PutAway,
+    /// It was put away for its time and stays away: a pointer that never left would bring it straight back.
+    StayAway,
+}
+
+impl UpLimit {
+    /// `used`: a panel, menu or preview of this dock is open, which the limit does not cut off. `at_edge` and `near` as for
+    /// [`autohide_decision`]. A dock put away comes back when the pointer returns to the edge after leaving, or for a panel.
+    fn look(&mut self, tucked: bool, used: bool, at_edge: bool, near: bool, limit: Option<Duration>, now: Instant) -> Timed {
+        let Some(limit) = limit.filter(|_| !used) else {
+            *self = UpLimit::default();
+            return Timed::Usual;
+        };
+        if let Some(left) = self.rested {
+            if tucked && !(left && at_edge) {
+                self.rested = Some(left || !near);
+                return Timed::StayAway;
+            }
+            self.rested = None;
+        }
+        if tucked {
+            self.up_since = None;
+            return Timed::Usual;
+        }
+        if now.duration_since(*self.up_since.get_or_insert(now)) < limit {
+            return Timed::Usual;
+        }
+        *self = UpLimit { up_since: None, rested: Some(false) };
+        Timed::PutAway
+    }
 }
 
 /// Auto-hide's slide (`Settings::dock_autohide_slide`): how long going away takes, how long the spring that brings the dock up runs
@@ -2889,6 +2939,7 @@ fn autohide_step(cx: &mut App) -> bool {
     let with_search = cx.try_global::<Settings>().is_some_and(|s| s.dock_autohide_search);
     let search = if with_search { rf_win::dock::searchmark::open_at() } else { None };
     let after = cx.try_global::<Settings>().map_or(AUTOHIDE_AFTER, |s| Duration::from_millis(u64::from(s.dock_autohide_delay) * 100));
+    let limit = cx.try_global::<Settings>().map(|s| s.dock_autohide_limit).filter(|&n| n > 0).map(|n| Duration::from_secs(u64::from(n) * 10));
     let reveal_after = Duration::from_millis(cx.try_global::<Settings>().map_or(0, |s| s.dock_reveal_delay as u64 * 10));
     let looks: Vec<(MonId, rf_win::dock::layout::Rect, i32, bool, bool)> = host
         .docks
@@ -2938,7 +2989,13 @@ fn autohide_step(cx: &mut App) -> bool {
         if !d.tucked && (near || kept) {
             d.inside_at = Some(now);
         }
-        match autohide_decision(d.tucked, at_edge, near, kept, covered, *d.inside_at.get_or_insert(now), now, after) {
+        let used = (busy && id == active) || searching;
+        let decision = match d.limit.look(d.tucked, used, at_edge, near, limit, now) {
+            Timed::Usual => autohide_decision(d.tucked, at_edge, near, kept, covered, *d.inside_at.get_or_insert(now), now, after),
+            Timed::PutAway => Some(true),
+            Timed::StayAway => None,
+        };
+        match decision {
             Some(down) => {
                 d.tucked = down;
                 d.inside_at = Some(now);
@@ -3749,6 +3806,7 @@ pub fn run(messages: Option<UnboundedReceiver<String>>, cx: &mut App) {
         sliding: false,
         slide_each: Vec::new(),
         inside_at: None,
+        limit: UpLimit::default(),
         edge_since: None,
         live_middle_glass: None,
         right_shift: (0, 0),
@@ -4380,7 +4438,18 @@ mod tests {
 
     #[test]
     fn auto_hide_comes_up_at_the_edge_and_goes_down_after_the_pointer_left() {
-        use super::{AUTOHIDE_AFTER, autohide_decision};
+        use super::{AUTOHIDE_AFTER, Timed, UpLimit, autohide_decision};
+        // the time limit: a pointer that rests on the dock does not keep it up past it
+        let (t, minute) = (Instant::now(), Duration::from_secs(60));
+        let mut up = UpLimit::default();
+        assert_eq!(up.look(false, false, false, true, Some(minute), t), Timed::Usual);
+        assert_eq!(up.look(false, false, false, true, Some(minute), t + minute / 2), Timed::Usual);
+        assert_eq!(up.look(false, false, true, true, Some(minute), t + minute), Timed::PutAway);
+        assert_eq!(up.look(true, false, true, true, Some(minute), t + minute), Timed::StayAway, "the pointer has not left");
+        assert_eq!(up.look(true, false, false, false, Some(minute), t + minute), Timed::StayAway);
+        assert_eq!(up.look(true, false, true, true, Some(minute), t + minute), Timed::Usual, "back at the edge");
+        assert_eq!(up.look(false, true, false, true, Some(minute), t + minute * 3), Timed::Usual, "a panel is open");
+        assert_eq!(up.look(false, false, false, true, None, t + minute * 9), Timed::Usual, "no limit");
         use std::time::Instant;
         let t0 = Instant::now();
         // away below the edge: the bottom edge or an open panel brings it up, anything else leaves it away

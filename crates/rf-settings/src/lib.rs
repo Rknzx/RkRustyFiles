@@ -2411,6 +2411,9 @@ pub struct Settings {
     /// With auto-hide on: how long the pointer may be away before the dock goes down, in tenths of a second (9 = 0.9 s, as before;
     /// 0 = at once). Pa.One1 on Discord, 2026-12-05: "remove the 1 sec wait after moving cursor away from the taskbar".
     pub dock_autohide_delay: u8,
+    /// With auto-hide on: the longest the dock stays up before it goes down by itself, against screen burn-in, in tens of seconds
+    /// (6 = a minute; 0 = no limit).
+    pub dock_autohide_limit: u8,
     /// With auto-hide on: the dock slides down over the screen's edge and back up instead of vanishing and appearing at once. On by
     /// default since 2026-12-24 (the owner: with auto-hide on, the motion should be there). Pa.One1 on Discord, 2026-12-05:
     /// "Transitions (slide down) in autohide".
@@ -3364,6 +3367,7 @@ impl Default for Settings {
             dock_autohide_windows: false,
             dock_autohide_search: false,
             dock_autohide_delay: 9,
+            dock_autohide_limit: 6,
             dock_autohide_slide: true,
             dock_start_main_only: false,
             dock_start_logo_round: false,

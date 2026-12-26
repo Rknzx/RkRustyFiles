@@ -579,6 +579,8 @@ pub const EN: &[(&str, &str)] = &[
     ("Aç düğmesiyle ya da Başlat menüsünden başlatılır. Kuruluyken rustyfiles'ın terminal seçiminde de yer alır: \"Terminalde aç\" komutu klasörü inalterm'de açabilir.", "It is started with the Open button or from the Start menu. While installed it is also among rustyfiles' terminal choices: \"Open in Terminal\" can open the folder in inalterm."),
     ("Nasıl çalışır?", "How it works"),
     ("Gizlenmeden önce bekleme", "Wait before hiding"),
+    ("Dock en fazla ne kadar açık kalsın", "Longest time the Dock stays up"),
+    ("Otomatik gizleme açıkken Dock bu süreden uzun açık kalırsa, imleç üstünde olsa bile ekran yanmasını önlemek için saklanır. Geri getirmek için imleci ayırıp yeniden kenara götürün.", "With auto-hide on, a Dock that has been up this long goes down, even with the pointer on it, to prevent screen burn-in. Move the pointer away and back to the edge to bring it back."),
     ("Başlat yalnızca ana ekranda", "Start on the main screen only"),
     ("Takvimde ISO hafta numaralarını göster", "Show ISO week numbers in the calendar"),
     ("Her satırın başında o satırdaki perşembenin ISO 8601 hafta numarası görünür. Haftanın ilk günü değişmez.", "Each row starts with the ISO 8601 week number of its Thursday. Your first day of the week stays the same."),
