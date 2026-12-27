@@ -2928,11 +2928,13 @@ fn autohide_step(cx: &mut App) -> bool {
     }
     let Some((x, y)) = cursor_px() else { return true };
     let active = host.active_dock().id;
-    let busy = super::panel::is_open(cx)
+    let opened = super::panel::is_open(cx)
         || super::app_menu::is_open(cx)
         || super::island_menu::is_open(cx)
-        || super::sys_menu::is_open(cx)
-        || super::hover_preview::is_shown(cx);
+        || super::sys_menu::is_open(cx);
+    // (a preview keeps the dock up like the others, but it shows by the pointer merely resting on an app, so the time limit
+    // counts on through it)
+    let busy = opened || super::hover_preview::is_shown(cx);
     let wanting = rf_win::dock::attention::any_wanting();
     let for_windows = cx.try_global::<Settings>().is_some_and(|s| s.dock_autohide_windows);
     // (looked for only while the setting is on: issue 5321)
@@ -2967,6 +2969,7 @@ fn autohide_step(cx: &mut App) -> bool {
     // (issue 4667). Without that setting every dock already counts as covered above.
     let now = Instant::now();
     let mut changed = Vec::new();
+    let mut timed_out = false;
     let Some(h) = host_mut(cx) else { return false };
     for (id, r, band, covered, searching) in looks {
         let Some(d) = h.docks.iter_mut().find(|d| d.id == id) else { continue };
@@ -2989,10 +2992,13 @@ fn autohide_step(cx: &mut App) -> bool {
         if !d.tucked && (near || kept) {
             d.inside_at = Some(now);
         }
-        let used = (busy && id == active) || searching;
+        let used = (opened && id == active) || searching;
         let decision = match d.limit.look(d.tucked, used, at_edge, near, limit, now) {
             Timed::Usual => autohide_decision(d.tucked, at_edge, near, kept, covered, *d.inside_at.get_or_insert(now), now, after),
-            Timed::PutAway => Some(true),
+            Timed::PutAway => {
+                timed_out |= id == active;
+                Some(true)
+            }
             Timed::StayAway => None,
         };
         match decision {
@@ -3003,6 +3009,9 @@ fn autohide_step(cx: &mut App) -> bool {
             }
             None => {}
         }
+    }
+    if timed_out {
+        super::hover_preview::panel_opening(cx);
     }
     for id in changed {
         slide_tuck(id, cx);
