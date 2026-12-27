@@ -37,8 +37,21 @@ struct Button {
     height: i32,
 }
 
+/// A circle as drawn: where its middle is in the overlay (device px).
+#[derive(Clone, Copy)]
+struct Spot {
+    kind: Kind,
+    x: i32,
+    y: i32,
+    /// Half the width it takes a click in.
+    reach: i32,
+}
+
 struct Lights {
     overlay: HWND,
+    spots: Vec<Spot>,
+    /// The circle the left button went down on.
+    pressed: Option<Kind>,
     buttons: Vec<Button>,
     asked: Instant,
     size: (i32, i32),
@@ -111,7 +124,7 @@ pub fn run() {
         }
         let Ok(module) = GetModuleHandleW(None) else { return };
         for (name, procedure) in [(CONTROL, control_proc as unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT), (LIGHTS, light_proc)] {
-            let class = WNDCLASSEXW { cbSize: size_of::<WNDCLASSEXW>() as u32, lpfnWndProc: Some(procedure), hInstance: module.into(), lpszClassName: name, ..Default::default() };
+            let class = WNDCLASSEXW { cbSize: size_of::<WNDCLASSEXW>() as u32, lpfnWndProc: Some(procedure), hInstance: module.into(), lpszClassName: name, hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(), ..Default::default() };
             RegisterClassExW(&class);
         }
         let Ok(control) = CreateWindowExW(WS_EX_TOOLWINDOW, CONTROL, w!(""), WS_POPUP, 0, 0, 0, 0, None, None, Some(module.into()), None) else { return };
@@ -128,8 +141,31 @@ pub fn run() {
 }
 
 unsafe extern "system" fn light_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
-    // SAFETY: the default handling of our own window's message
-    unsafe { DefWindowProcW(h, m, w, l) }
+    match m {
+        // (the window the circles stand on keeps the keyboard)
+        WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+        WM_LBUTTONDOWN | WM_LBUTTONUP => {
+            let (x, y) = (l.0 as i16 as i32, (l.0 >> 16) as i16 as i32);
+            let done = ALL.with(|all| {
+                let mut all = all.try_borrow_mut().ok()?;
+                let (&target, lights) = all.iter_mut().find(|(_, lights)| lights.overlay == h)?;
+                let under = spot_at(&lights.spots, x, y).map(|i| lights.spots[i].kind);
+                if m == WM_LBUTTONDOWN {
+                    lights.pressed = under;
+                    return None;
+                }
+                // (only a press and a release on the same circle count)
+                let pressed = lights.pressed.take();
+                under.filter(|k| Some(*k) == pressed).map(|k| (HWND(target as *mut _), k))
+            });
+            if let Some((target, kind)) = done {
+                act(target, kind);
+            }
+            LRESULT(0)
+        }
+        // SAFETY: the default handling of our own window's message
+        _ => unsafe { DefWindowProcW(h, m, w, l) },
+    }
 }
 
 unsafe extern "system" fn control_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -284,8 +320,47 @@ fn back_colour(h: HWND, frame: RECT, buttons: &[Button]) -> Option<u32> {
     }
 }
 
+/// The circles for a set of buttons, close together as on a Mac: red at the window's outer corner, then yellow, then green,
+/// whichever side the program has its buttons on. `area` is what the overlay covers (screen px).
+fn spots_of(area: RECT, frame: RECT, buttons: &[Button], dpi: i32) -> Vec<Spot> {
+    let px = |v: i32| v * dpi / 96;
+    let tall = buttons.iter().map(|b| b.height).max().unwrap_or(0);
+    let low = buttons.iter().map(|b| b.left).min().unwrap_or(0);
+    let at_left = low < (frame.right - frame.left) / 2;
+    [Kind::Close, Kind::Minimise, Kind::Maximise]
+        .into_iter()
+        .filter(|k| buttons.iter().any(|b| b.kind == *k))
+        .enumerate()
+        .map(|(i, kind)| {
+            let from_edge = px(18) + i as i32 * px(20);
+            let x = if at_left { frame.left + from_edge } else { frame.right - from_edge };
+            Spot { kind, x: x - area.left, y: frame.top + tall / 2 - area.top, reach: px(10) }
+        })
+        .collect()
+}
+
+fn spot_at(spots: &[Spot], x: i32, y: i32) -> Option<usize> {
+    spots.iter().position(|s| x >= s.x - s.reach && x < s.x + s.reach && (y - s.y).abs() <= s.reach)
+}
+
+/// Does what the button stands for, as the window's own button would.
+fn act(target: HWND, kind: Kind) {
+    // SAFETY: plain window calls; the message carries no pointers
+    unsafe {
+        let style = GetWindowLongW(target, GWL_STYLE) as u32;
+        let command = match kind {
+            Kind::Close => SC_CLOSE,
+            // (a window that offers no such button is left alone)
+            Kind::Minimise if style & WS_MINIMIZEBOX.0 != 0 => SC_MINIMIZE,
+            Kind::Maximise if style & WS_MAXIMIZEBOX.0 != 0 => if IsZoomed(target).as_bool() { SC_RESTORE } else { SC_MAXIMIZE },
+            _ => return,
+        };
+        let _ = PostMessageW(Some(target), WM_SYSCOMMAND, WPARAM(command as usize), LPARAM(0));
+    }
+}
+
 /// Draws the circles into the overlay, over `area` (screen px), on the title bar's own colour.
-fn draw(overlay: HWND, area: RECT, frame: RECT, buttons: &[Button], back: u32, under_pointer: Option<usize>, dpi: i32) {
+fn draw(overlay: HWND, area: RECT, spots: &[Spot], back: u32, under_pointer: Option<usize>, dpi: i32) {
     let (w, h) = (area.right - area.left, area.bottom - area.top);
     if w <= 0 || h <= 0 {
         return;
@@ -299,13 +374,12 @@ fn draw(overlay: HWND, area: RECT, frame: RECT, buttons: &[Button], back: u32, u
         if let Ok(bitmap) = CreateDIBSection(Some(screen), &info, DIB_RGB_COLORS, &mut bits, None, 0) {
             let pixels = std::slice::from_raw_parts_mut(bits.cast::<u32>(), (w * h) as usize);
             let back_rgb = [(back & 0xff) as f32, (back >> 8 & 0xff) as f32, (back >> 16 & 0xff) as f32];
-            let radius = 7.0 * dpi as f32 / 96.0;
+            let radius = 6.0 * dpi as f32 / 96.0;
             for y in 0..h {
                 for x in 0..w {
                     let mut rgb = back_rgb;
-                    for (i, b) in buttons.iter().enumerate() {
-                        let cx = (frame.left + (b.left + b.right) / 2 - area.left) as f32;
-                        let cy = (b.height / 2) as f32;
+                    for (i, b) in spots.iter().enumerate() {
+                        let (cx, cy) = (b.x as f32, b.y as f32);
                         let distance = ((x as f32 + 0.5 - cx).powi(2) + (y as f32 + 0.5 - cy).powi(2)).sqrt();
                         let cover = (radius + 0.5 - distance).clamp(0.0, 1.0);
                         if cover == 0.0 {
@@ -344,7 +418,7 @@ fn new_overlay() -> Option<HWND> {
     // SAFETY: a pop-up of our own registered class
     unsafe {
         let module = GetModuleHandleW(None).ok()?;
-        let ex = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
+        let ex = WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
         CreateWindowExW(ex, LIGHTS, w!(""), WS_POPUP, 0, 0, 1, 1, None, None, Some(module.into()), None).ok()
     }
 }
@@ -413,7 +487,7 @@ fn look() {
                 // SAFETY: a read of the system's title bar colour, for a window whose own has not been seen yet
                 let back = back.or_else(|| known.map(|l| l.back)).unwrap_or_else(|| unsafe { GetSysColor(COLOR_WINDOW) });
                 let drawn = known.and_then(|l| l.drawn);
-                all.insert(key, Lights { overlay, buttons, asked: Instant::now(), size, back, drawn, seen: true });
+                all.insert(key, Lights { overlay, spots: known.map(|l| l.spots.clone()).unwrap_or_default(), pressed: known.and_then(|l| l.pressed), buttons, asked: Instant::now(), size, back, drawn, seen: true });
             }
             let Some(l) = all.get_mut(&key) else { continue };
             l.seen = true;
@@ -423,13 +497,19 @@ fn look() {
                 l.drawn = None;
                 continue;
             };
-            let area = RECT { left: frame.left + low, top: frame.top + 1, right: frame.left + high, bottom: frame.top + tall };
-            let under = l.buttons.iter().position(|b| pointer.x >= frame.left + b.left && pointer.x < frame.left + b.right && pointer.y >= area.top && pointer.y < area.bottom);
+            // SAFETY: a plain read
+            let dpi = unsafe { GetDpiForWindow(h) }.max(96) as i32;
+            // (out to the window's own edges where the buttons nearly reach them: a program lights the whole of a button under the
+            // pointer, and a line of it showed beside the overlay)
+            let near = 12 * dpi / 96;
+            let low = if low < near { 0 } else { low };
+            let high = if size.0 - high < near { size.0 } else { high };
+            let area = RECT { left: frame.left + low, top: frame.top, right: frame.left + high, bottom: frame.top + tall };
+            l.spots = spots_of(area, frame, &l.buttons, dpi);
+            let under = spot_at(&l.spots, pointer.x - area.left, pointer.y - area.top);
             stack(l.overlay, h);
             if l.drawn != Some((area, l.back, under)) {
-                // SAFETY: a plain read
-                let dpi = unsafe { GetDpiForWindow(h) }.max(96) as i32;
-                draw(l.overlay, area, frame, &l.buttons, l.back, under, dpi);
+                draw(l.overlay, area, &l.spots, l.back, under, dpi);
                 l.drawn = Some((area, l.back, under));
             }
         }
