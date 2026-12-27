@@ -6,7 +6,7 @@ use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::{DWMWA_CAPTION_BUTTON_BOUNDS, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::System::Threading::{CreateMutexW, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW};
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetProcessDpiAwarenessContext};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, PCWSTR, w};
@@ -43,7 +43,7 @@ struct Spot {
     kind: Kind,
     x: i32,
     y: i32,
-    /// Half the width it takes a click in.
+    /// How far from its middle it takes the pointer: the circle itself.
     reach: i32,
 }
 
@@ -234,6 +234,54 @@ fn kind_of(hit: u32) -> Option<Kind> {
     }
 }
 
+/// Whether the window is one of rustyfiles' own.
+fn is_rustyfiles(h: HWND) -> bool {
+    let mut id = 0u32;
+    let mut name = [0u16; 512];
+    let mut len = name.len() as u32;
+    // SAFETY: the buffer has the length the call is told; the handle is closed again
+    let read = unsafe {
+        GetWindowThreadProcessId(h, Some(&mut id));
+        let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, id) else { return false };
+        let read = QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, windows::core::PWSTR(name.as_mut_ptr()), &mut len).is_ok();
+        let _ = CloseHandle(process);
+        read
+    };
+    read && String::from_utf16_lossy(&name[..len as usize]).to_lowercase().ends_with("\\rustyfiles.exe")
+}
+
+/// Whether rustyfiles' interface runs from the right, read from the `look.json` it keeps in the add-ons folder (two folders above
+/// the add-on's own version folder).
+fn rustyfiles_from_right() -> bool {
+    let Some(folder) = std::env::current_exe().ok().and_then(|p| Some(p.parent()?.parent()?.parent()?.to_path_buf())) else { return false };
+    let Ok(look) = std::fs::read_to_string(folder.join("look.json")) else { return false };
+    let Some(after) = look.split_once("\"language\"").map(|(_, a)| a) else { return false };
+    let Some(language) = after.split('"').nth(1) else { return false };
+    ["he", "ar", "fa", "ur"].iter().any(|l| language == *l || language.starts_with(&format!("{l}-")))
+}
+
+/// rustyfiles' own buttons. Its windows answer `WM_NCHITTEST` for where the pointer last was, not for the point asked, so they are
+/// not asked: the buttons are 34 wide, at the right end, or the left one in a right-to-left language, the close button outermost.
+fn rustyfiles_buttons(h: HWND, frame: RECT) -> Vec<Button> {
+    // SAFETY: plain reads of a window's state
+    let (style, dpi) = unsafe { (GetWindowLongW(h, GWL_STYLE) as u32, GetDpiForWindow(h).max(96) as i32) };
+    if style & WS_CAPTION.0 != WS_CAPTION.0 || style & WS_SYSMENU.0 == 0 {
+        return Vec::new();
+    }
+    let px = |v: i32| v * dpi / 96;
+    let kinds: &[Kind] = if style & (WS_MINIMIZEBOX.0 | WS_MAXIMIZEBOX.0) == 0 { &[Kind::Close] } else { &[Kind::Close, Kind::Maximise, Kind::Minimise] };
+    let at_left = rustyfiles_from_right();
+    kinds
+        .iter()
+        .enumerate()
+        .map(|(i, &kind)| {
+            let inner = i as i32 * px(34);
+            let left = if at_left { inner } else { frame.right - frame.left - inner - px(34) };
+            Button { kind, left, right: left + px(34), height: px(32) }
+        })
+        .collect()
+}
+
 /// The window's buttons as it tells them: looked for from the corner they usually stand in, then from the other one. A program in
 /// a right-to-left language may put them on the left without marking its window as such (Chrome does).
 fn ask_buttons(h: HWND, frame: RECT) -> Vec<Button> {
@@ -334,13 +382,13 @@ fn spots_of(area: RECT, frame: RECT, buttons: &[Button], dpi: i32) -> Vec<Spot> 
         .map(|(i, kind)| {
             let from_edge = px(18) + i as i32 * px(20);
             let x = if at_left { frame.left + from_edge } else { frame.right - from_edge };
-            Spot { kind, x: x - area.left, y: frame.top + tall / 2 - area.top, reach: px(10) }
+            Spot { kind, x: x - area.left, y: frame.top + tall / 2 - area.top, reach: px(6) }
         })
         .collect()
 }
 
 fn spot_at(spots: &[Spot], x: i32, y: i32) -> Option<usize> {
-    spots.iter().position(|s| x >= s.x - s.reach && x < s.x + s.reach && (y - s.y).abs() <= s.reach)
+    spots.iter().position(|s| (x - s.x).pow(2) + (y - s.y).pow(2) <= s.reach.pow(2))
 }
 
 /// Does what the button stands for, as the window's own button would.
@@ -472,10 +520,15 @@ fn look() {
             let known = all.get(&key);
             if may_ask > 0 && known.is_none_or(|l| l.size != size || l.asked.elapsed() >= ASK_AGAIN) {
                 may_ask -= 1;
-                let mut buttons = ask_buttons(h, frame);
-                if buttons.is_empty() {
-                    buttons = windows_buttons(h, frame);
-                }
+                let buttons = if is_rustyfiles(h) {
+                    rustyfiles_buttons(h, frame)
+                } else {
+                    let mut buttons = ask_buttons(h, frame);
+                    if buttons.is_empty() {
+                        buttons = windows_buttons(h, frame);
+                    }
+                    buttons
+                };
                 let back = back_colour(h, frame, &buttons);
                 let overlay = match known.map(|l| l.overlay) {
                     Some(o) => o,

@@ -1,0 +1,176 @@
+# Traffic Lights tried on a real Windows desktop, as a person would use it: the circles are found by their colour on screen, the
+# pointer is moved to them and the button pressed, and the window is asked what happened. Pictures go into the log as text.
+param([string]$App = 'publish/rustyfiles.exe', [string]$Addon = 'addon/trafficlights.exe')
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+Add-Type -ReferencedAssemblies System.Drawing @'
+using System; using System.Collections.Generic; using System.Drawing; using System.Runtime.InteropServices; using System.Text;
+public static class W {
+  public delegate bool Each(IntPtr h, IntPtr l);
+  [StructLayout(LayoutKind.Sequential)] public struct R { public int L, T, Rt, B; }
+  [DllImport("user32.dll")] public static extern bool EnumWindows(Each f, IntPtr l);
+  [DllImport("user32.dll")] public static extern int GetWindowThreadProcessId(IntPtr h, out int id);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetClassName(IntPtr h, StringBuilder s, int n);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int c);
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr h, int x, int y, int w, int ht, bool r);
+  [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr h, int i);
+  [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+  [DllImport("user32.dll")] public static extern void mouse_event(uint f, int x, int y, uint d, UIntPtr e);
+  [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr h, int a, out R r, int n);
+  public static List<IntPtr> Top() { var all = new List<IntPtr>(); EnumWindows((h, l) => { all.Add(h); return true; }, IntPtr.Zero); return all; }
+  public static string Class(IntPtr h) { var s = new StringBuilder(128); GetClassName(h, s, 128); return s.ToString(); }
+  // the middle of the pixels of one colour inside an area of a picture; null when there are fewer than twenty
+  public static int[] Find(Bitmap b, int x0, int y0, int x1, int y1, int r, int g, int bl) {
+    long sx = 0, sy = 0, n = 0;
+    for (int y = Math.Max(0, y0); y < Math.Min(b.Height, y1); y++)
+      for (int x = Math.Max(0, x0); x < Math.Min(b.Width, x1); x++) {
+        var c = b.GetPixel(x, y);
+        if (Math.Abs(c.R - r) <= 3 && Math.Abs(c.G - g) <= 3 && Math.Abs(c.B - bl) <= 3) { sx += x; sy += y; n++; }
+      }
+    return n < 20 ? null : new int[] { (int)(sx / n), (int)(sy / n), (int)n };
+  }
+}
+'@
+$script:failed = 0
+function Check($what, $ok) { if ($ok) { Write-Host "PASS $what" } else { Write-Host "FAIL $what"; $script:failed++ } }
+function Grab {
+  $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+  $img = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+  $g = [System.Drawing.Graphics]::FromImage($img); $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size); $g.Dispose()
+  $img
+}
+function Picture($name) {
+  $img = Grab
+  $top = $img.Clone((New-Object System.Drawing.Rectangle 0, 0, $img.Width, 90), $img.PixelFormat)
+  $m = New-Object System.IO.MemoryStream
+  $top.Save($m, [System.Drawing.Imaging.ImageFormat]::Png)
+  Write-Host "PICTURE $name $([Convert]::ToBase64String($m.ToArray()))"
+}
+function Frame($h) { $r = New-Object W+R; [void][W]::DwmGetWindowAttribute($h, 9, [ref]$r, 16); $r }
+# the program's main window: the largest visible one its processes have
+function MainWindow($process) {
+  $best = [IntPtr]::Zero; $size = 0
+  $ids = @(Get-Process $process -ErrorAction SilentlyContinue | ForEach-Object Id)
+  foreach ($h in [W]::Top()) {
+    $id = 0; [void][W]::GetWindowThreadProcessId($h, [ref]$id)
+    if ($ids -notcontains $id -or -not [W]::IsWindowVisible($h)) { continue }
+    $r = Frame $h; $a = ($r.Rt - $r.L) * ($r.B - $r.T)
+    if ($a -gt $size) { $best = $h; $size = $a }
+  }
+  $best
+}
+$colours = @{ red = @(255, 95, 87); yellow = @(254, 188, 46); green = @(40, 200, 64) }
+function Dots($h) {
+  # (the pointer is taken away first: a circle under it is drawn darker)
+  [void][W]::SetCursorPos(500, 600); Start-Sleep -Milliseconds 700
+  $r = Frame $h; $img = Grab; $found = @{}
+  foreach ($name in $colours.Keys) {
+    $c = $colours[$name]
+    $found[$name] = [W]::Find($img, $r.L, $r.T, $r.Rt, $r.T + 60, $c[0], $c[1], $c[2])
+  }
+  $img.Dispose(); $found
+}
+function Click($x, $y) {
+  [void][W]::SetCursorPos($x, $y); Start-Sleep -Milliseconds 400
+  [W]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 80; [W]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
+  Start-Sleep -Milliseconds 1500
+}
+function Front($h) { [void][W]::ShowWindow($h, 9); [void][W]::SetForegroundWindow($h); Start-Sleep 3 }
+
+# one program: the circles stand in its corner, close together and in order; only they take a click; each does its job
+function Try-Program($name, $process, $side) {
+  $h = MainWindow $process
+  if ($h -eq [IntPtr]::Zero) { Check "$name opened a window" $false; return }
+  Front $h
+  Write-Host ("INFO $name window style {0:X8} frame {1}" -f [W]::GetWindowLong($h, -16), ((Frame $h | ForEach-Object { "$($_.L),$($_.T),$($_.Rt),$($_.B)" })))
+  Picture $name
+  $d = Dots $h
+  $all = $d.red -and $d.yellow -and $d.green
+  Check "$name shows three circles" $all
+  if (-not $all) { return }
+  $r = Frame $h; $mid = ($r.L + $r.Rt) / 2
+  $left = $d.red[0] -lt $mid
+  Check "$name circles are on the $side" ($left -eq ($side -eq 'left'))
+  $inward = if ($left) { 1 } else { -1 }
+  Check "$name order is red, yellow, green from the corner" ((($d.yellow[0] - $d.red[0]) * $inward -gt 0) -and (($d.green[0] - $d.yellow[0]) * $inward -gt 0))
+  Check "$name circles are close together" ([Math]::Abs($d.green[0] - $d.red[0]) -le 60)
+  Check "$name circles are level" (([Math]::Abs($d.green[1] - $d.red[1]) -le 2) -and ([Math]::Abs($d.yellow[1] - $d.red[1]) -le 2))
+
+  # a click between two circles, just off one, and where the program's own button was, must do nothing
+  $zoom = [W]::IsZoomed($h)
+  Click ([int](($d.red[0] + $d.yellow[0]) / 2)) $d.red[1]
+  Click $d.green[0] ($d.green[1] + 11)
+  Click ($d.green[0] + $inward * 45) $d.green[1]
+  Check "$name ignores clicks beside the circles" ([W]::IsWindow($h) -and [W]::IsWindowVisible($h) -and -not [W]::IsIconic($h) -and [W]::IsZoomed($h) -eq $zoom)
+
+  Click $d.green[0] $d.green[1]
+  Check "$name green maximises or restores" ([W]::IsZoomed($h) -ne $zoom)
+  Start-Sleep 2; Front $h
+  $d = Dots $h
+  if (-not $d.green) { Check "$name circles follow the window after resizing" $false; return }
+  Check "$name circles follow the window after resizing" $true
+  Click $d.green[0] $d.green[1]
+  Check "$name green puts it back" ([W]::IsZoomed($h) -eq $zoom)
+  Start-Sleep 2; Front $h
+  $d = Dots $h
+  if (-not $d.yellow) { Check "$name yellow is there again" $false; return }
+  Click $d.yellow[0] $d.yellow[1]
+  Check "$name yellow minimises" ([W]::IsIconic($h))
+  Front $h
+  $d = Dots $h
+  if (-not $d.red) { Check "$name circles come back after minimising" $false; return }
+  Check "$name circles come back after minimising" $true
+  Click $d.red[0] $d.red[1]
+  Start-Sleep 2
+  Check "$name red closes" (-not [W]::IsWindow($h) -or -not [W]::IsWindowVisible($h))
+}
+
+# the add-on where it would be installed, so that it finds the `look.json` rustyfiles keeps two folders up
+$root = Join-Path $env:TEMP 'addons'
+$dir = Join-Path $root 'trafficlights/test'
+New-Item -ItemType Directory -Force $dir | Out-Null
+Copy-Item $Addon (Join-Path $dir 'trafficlights.exe')
+$lights = Start-Process (Join-Path $dir 'trafficlights.exe') -ArgumentList '--start' -PassThru
+$screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+Write-Host "INFO screen $($screen.Width)x$($screen.Height)"
+
+Start-Process notepad; Start-Sleep 8
+Try-Program 'notepad' 'notepad' 'right'
+Stop-Process -Name notepad -Force -ErrorAction SilentlyContinue
+
+$chrome = "$env:ProgramFiles/Google/Chrome/Application/chrome.exe"
+foreach ($case in @(@('chrome-english', 'en-US', 'right'), @('chrome-hebrew', 'he', 'left'))) {
+  Start-Process $chrome -ArgumentList "--lang=$($case[1])", '--no-first-run', '--no-default-browser-check', "--user-data-dir=$env:TEMP/$($case[0])", '--window-position=60,0', '--window-size=900,600', 'about:blank'
+  Start-Sleep 12
+  Try-Program $case[0] 'chrome' $case[2]
+  Stop-Process -Name chrome -Force -ErrorAction SilentlyContinue; Start-Sleep 3
+}
+
+foreach ($case in @(@('rustyfiles-english', 'en', 'right'), @('rustyfiles-hebrew', 'he-IL', 'left'))) {
+  $config = Join-Path $env:TEMP $case[0]
+  New-Item -ItemType Directory -Force $config | Out-Null
+  Set-Content (Join-Path $config 'settings.toml') "language = `"$($case[1])`""
+  Set-Content (Join-Path $root 'look.json') "{ `"version`": 1, `"language`": `"$($case[1])`" }"
+  $env:RUSTYFILES_CONFIG_DIR = $config
+  Start-Process (Resolve-Path $App) -ArgumentList 'C:\Windows'
+  Start-Sleep 20
+  Try-Program $case[0] 'rustyfiles' $case[2]
+  Stop-Process -Name rustyfiles -Force -ErrorAction SilentlyContinue; Start-Sleep 3
+}
+
+Check 'the add-on is still running' (-not $lights.HasExited)
+if (-not $lights.HasExited) {
+  $before = (Get-Process -Id $lights.Id).HandleCount
+  Start-Sleep 20
+  $p = Get-Process -Id $lights.Id
+  Write-Host "INFO memory $([int]($p.WorkingSet64 / 1MB)) MB, handles $before then $($p.HandleCount), processor seconds $([Math]::Round($p.CPU, 1))"
+  Start-Process (Join-Path $dir 'trafficlights.exe') -ArgumentList '--uninstall' -Wait
+  Start-Sleep 3
+  Check 'uninstall stops it' $lights.HasExited
+}
+Write-Host "RESULT $($script:failed) failed"
+if ($script:failed) { exit 1 }
