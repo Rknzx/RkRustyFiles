@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::*;
-use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
+use windows::Win32::Graphics::Dwm::{DWMWA_CAPTION_BUTTON_BOUNDS, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::CreateMutexW;
@@ -236,6 +236,30 @@ fn ask_buttons(h: HWND, frame: RECT) -> Vec<Button> {
     found
 }
 
+/// Where Windows itself says an ordinary title bar's buttons are, for a window that answered nothing.
+fn windows_buttons(h: HWND, frame: RECT) -> Vec<Button> {
+    let (mut bounds, mut window) = (RECT::default(), RECT::default());
+    // SAFETY: plain reads; `bounds` has the size the call is told
+    let (style, read) = unsafe {
+        (GetWindowLongW(h, GWL_STYLE) as u32, DwmGetWindowAttribute(h, DWMWA_CAPTION_BUTTON_BOUNDS, (&raw mut bounds).cast(), size_of::<RECT>() as u32).is_ok() && GetWindowRect(h, &mut window).is_ok())
+    };
+    let wide = bounds.right - bounds.left;
+    let tall = bounds.bottom - bounds.top;
+    if !read || style & WS_CAPTION.0 != WS_CAPTION.0 || style & WS_SYSMENU.0 == 0 || wide <= 0 || tall <= 0 || wide > frame.right - frame.left {
+        return Vec::new();
+    }
+    let left = window.left + bounds.left - frame.left;
+    let height = (window.top + bounds.bottom - frame.top).max(tall);
+    // SAFETY: a plain read
+    let from_left = unsafe { GetWindowLongW(h, GWL_EXSTYLE) } as u32 & WS_EX_LAYOUTRTL.0 != 0;
+    let mut kinds = if style & (WS_MINIMIZEBOX.0 | WS_MAXIMIZEBOX.0) == 0 { vec![Kind::Close] } else { vec![Kind::Minimise, Kind::Maximise, Kind::Close] };
+    if from_left {
+        kinds.reverse();
+    }
+    let each = wide / kinds.len() as i32;
+    kinds.iter().enumerate().map(|(i, &kind)| Button { kind, left: left + i as i32 * each, right: left + (i as i32 + 1) * each, height }).collect()
+}
+
 /// The colour on screen just inward of the buttons, when nothing lies over the window there.
 fn back_colour(h: HWND, frame: RECT, buttons: &[Button]) -> Option<u32> {
     let (low, high) = (buttons.iter().map(|b| b.left).min()?, buttons.iter().map(|b| b.right).max()?);
@@ -323,7 +347,12 @@ fn stack(overlay: HWND, target: HWND) {
     // SAFETY: plain window calls on live handles
     unsafe {
         let above = GetWindow(target, GW_HWNDPREV).ok().filter(|h| !h.0.is_null());
-        if above == Some(overlay) && IsWindowVisible(overlay).as_bool() {
+        if above == Some(overlay) {
+            // (already in place; a new or hidden one there, over the window in front, still has to be shown, and a window cannot be
+            // put after itself)
+            if !IsWindowVisible(overlay).as_bool() {
+                let _ = SetWindowPos(overlay, None, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            }
             return;
         }
         let topmost = GetWindowLongW(target, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0;
@@ -362,7 +391,10 @@ fn look() {
             let known = all.get(&key);
             if may_ask > 0 && known.is_none_or(|l| l.size != size || l.asked.elapsed() >= ASK_AGAIN) {
                 may_ask -= 1;
-                let buttons = ask_buttons(h, frame);
+                let mut buttons = ask_buttons(h, frame);
+                if buttons.is_empty() {
+                    buttons = windows_buttons(h, frame);
+                }
                 let back = back_colour(h, frame, &buttons);
                 let overlay = match known.map(|l| l.overlay) {
                     Some(o) => o,
