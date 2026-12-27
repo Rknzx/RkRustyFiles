@@ -384,7 +384,7 @@
     {
       "id": "trafficlights",
       "name": "Traffic Lights",
-      "version": "0.1.0",
+      "version": "0.1.2",
       "license": "MIT",
       "by": "community",
       "author": "Rknzx",
@@ -397,9 +397,9 @@
       "usage": "Open turns it on, now and at every sign-in. Open again to turn it off.",
       "files": {
         "x64": {
-          "url": "https://github.com/Rknzx/RkRustyFiles/releases/download/addon-trafficlights-v0.1.0/trafficlights-0.1.0-x64.zip",
-          "sha256": "b71559eacf210793c5fb93155c1c4e4ac658d0cbf59e6d7e6132724a90a498f4",
-          "size": 141171
+          "url": "https://github.com/Rknzx/RkRustyFiles/releases/download/addon-trafficlights-v0.1.2/trafficlights-0.1.2-x64.zip",
+          "sha256": "8cbb57f4d0378a25f13b0ad980d6ff46b990a48b857dc3922fc67e8986e44f64",
+          "size": 141914
         }
       }
     }

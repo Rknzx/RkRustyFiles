@@ -52,23 +52,34 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: rustyfiles-rtl-dock-x64
-      - name: Picture
+      # (the pictures go into the log as text, which can be read from anywhere the repository can)
+      - name: Pictures
         shell: pwsh
         run: |
           Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-          $n = Start-Process notepad -PassThru
-          Start-Sleep 5
+          function Shot($name) {
+            $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+            $img = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+            [System.Drawing.Graphics]::FromImage($img).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+            # (the top of the screen is where the title bars of the windows are)
+            $top = $img.Clone((New-Object System.Drawing.Rectangle 0, 0, $b.Width, 90), $img.PixelFormat)
+            $m = New-Object System.IO.MemoryStream
+            $top.Save($m, [System.Drawing.Imaging.ImageFormat]::Png)
+            Write-Host "PICTURE $name $([Convert]::ToBase64String($m.ToArray()))"
+          }
           $t = Start-Process addon/trafficlights.exe -ArgumentList '--start' -PassThru
+          Start-Process notepad
           Start-Sleep 8
-          $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-          $img = New-Object System.Drawing.Bitmap $b.Width, $b.Height
-          [System.Drawing.Graphics]::FromImage($img).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
-          $img.Save('lights.png')
-          Write-Host "screen $($b.Width)x$($b.Height); add-on still running: $(-not $t.HasExited)"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: lights-picture
-          path: lights.png
+          Shot notepad
+          $chrome = "$env:ProgramFiles/Google/Chrome/Application/chrome.exe"
+          foreach ($lang in 'en-US', 'he') {
+            Start-Process $chrome -ArgumentList "--lang=$lang", '--start-maximized', '--no-first-run', "--user-data-dir=$env:TEMP/chrome-$lang", 'about:blank'
+            Start-Sleep 12
+            Shot "chrome-$lang"
+            Stop-Process -Name chrome -Force
+            Start-Sleep 3
+          }
+          Write-Host "add-on still running: $(-not $t.HasExited)"
 
   release:
     needs: [build, test]
