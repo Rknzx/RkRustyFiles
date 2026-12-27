@@ -198,15 +198,22 @@ fn kind_of(hit: u32) -> Option<Kind> {
     }
 }
 
-/// Walks along the title bar from the corner the buttons stand in (the left one for a right-to-left window) and notes what the
-/// window answers.
+/// The window's buttons as it tells them: looked for from the corner they usually stand in, then from the other one. A program in
+/// a right-to-left language may put them on the left without marking its window as such (Chrome does).
 fn ask_buttons(h: HWND, frame: RECT) -> Vec<Button> {
+    // SAFETY: a plain read
+    let from_left = unsafe { GetWindowLongW(h, GWL_EXSTYLE) } as u32 & WS_EX_LAYOUTRTL.0 != 0;
+    let found = ask_from(h, frame, from_left);
+    if found.is_empty() { ask_from(h, frame, !from_left) } else { found }
+}
+
+/// Walks along the title bar from one corner and notes what the window answers.
+fn ask_from(h: HWND, frame: RECT, from_left: bool) -> Vec<Button> {
     // SAFETY: plain reads of a window's state
-    let (dpi, ex) = unsafe { (GetDpiForWindow(h).max(96) as i32, GetWindowLongW(h, GWL_EXSTYLE) as u32) };
+    let dpi = unsafe { GetDpiForWindow(h) }.max(96) as i32;
     let px = |v: i32| v * dpi / 96;
     let y = frame.top + px(12);
     let step = px(3).max(2);
-    let from_left = ex & WS_EX_LAYOUTRTL.0 != 0;
     let mut found: Vec<Button> = Vec::new();
     let mut silent = 0;
     for i in 0..(px(200).min(frame.right - frame.left) / step) {
