@@ -109,6 +109,11 @@ function Seam($name, $h) {
   Write-Host "INFO $name cover $($r.Rt - $r.L)x$($r.B - $r.T), rows unlike the bar beside it: $($bad.Count) $(($bad | Select-Object -First 4) -join ' ')"
   $bad.Count
 }
+# the mouse moved as a mouse moves it (a window being dragged takes no notice of the pointer merely being put somewhere)
+function MoveTo($x, $y) {
+  $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+  [W]::mouse_event(0x8001, [int][Math]::Ceiling($x * 65535 / ($b.Width - 1)), [int][Math]::Ceiling($y * 65535 / ($b.Height - 1)), 0, [UIntPtr]::Zero)
+}
 # the window is taken by its title bar and moved, and the cover is looked at right after each step
 function Drag($name, $h) {
   $o = Cover $h
@@ -116,11 +121,11 @@ function Drag($name, $h) {
   $f = Frame $h; $was = Rect $h; $w = $was; $c = Rect $o
   $x = [int](($f.L + $f.Rt) / 2); $y = $f.T + 12
   $dx = $c.L - $w.L; $dy = $c.T - $w.T
-  [void][W]::SetCursorPos($x, $y); Start-Sleep -Milliseconds 300
+  MoveTo $x $y; Start-Sleep -Milliseconds 300
   [W]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 200
   $behind = 0; $moves = 30
   for ($i = 1; $i -le $moves; $i++) {
-    [void][W]::SetCursorPos($x + $i * 8, $y + $i * 4); [W]::mouse_event(1, 0, 0, 0, [UIntPtr]::Zero)
+    MoveTo ($x + $i * 8) ($y + $i * 4)
     Start-Sleep -Milliseconds 15
     $w = Rect $h; $c = Rect $o
     if ([Math]::Abs($c.L - $w.L - $dx) -gt 2 -or [Math]::Abs($c.T - $w.T - $dy) -gt 2) { $behind++ }
@@ -240,6 +245,22 @@ foreach ($case in @(@('rustyfiles-english', 'en', 'right'), @('rustyfiles-hebrew
   Try-Program $case[0] 'rustyfiles' $case[2]
   Stop-Process -Name rustyfiles -Force -ErrorAction SilentlyContinue; Start-Sleep 3
 }
+
+# for comparison, the version before this one dragged the same way (its failures are shown and not counted)
+if (-not $lights.HasExited) { Start-Process (Join-Path $dir 'trafficlights.exe') -ArgumentList '--uninstall' -Wait; Start-Sleep 2 }
+$before = Join-Path $env:TEMP 'before'
+Invoke-WebRequest 'https://github.com/Rknzx/RkRustyFiles/releases/download/addon-trafficlights-v0.1.5/trafficlights-0.1.5-x64.zip' -OutFile "$before.zip"
+Expand-Archive "$before.zip" $before -Force
+$old = Start-Process (Join-Path $before 'trafficlights.exe') -ArgumentList '--start' -PassThru
+Start-Process notepad; Start-Sleep 8
+$h = MainWindow 'notepad'; Front $h
+$counted = $script:failed
+Drag 'INFO-ONLY version 0.1.5 notepad' $h
+$script:failed = $counted
+Stop-Process -Name notepad -Force -ErrorAction SilentlyContinue
+Stop-Process -Id $old.Id -Force -ErrorAction SilentlyContinue; Start-Sleep 2
+$lights = Start-Process (Join-Path $dir 'trafficlights.exe') -ArgumentList '--start' -PassThru
+Start-Sleep 3
 
 Check 'the add-on is still running' (-not $lights.HasExited)
 if (-not $lights.HasExited) {
