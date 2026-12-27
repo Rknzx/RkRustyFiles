@@ -137,6 +137,32 @@ function Drag($name, $h) {
   Check "$name cover stays with the window while dragged" ($behind -le 2)
   [void][W]::MoveWindow($h, $was.L, $was.T, $was.Rt - $was.L, $was.B - $was.T, $true); Start-Sleep 2
 }
+# a maximised window pulled loose by its title bar shrinks and follows the mouse, and the cover with it
+function Unstick($name, $h) {
+  $was = Rect $h
+  [void][W]::ShowWindow($h, 3); Start-Sleep 3
+  $o = Cover $h
+  if ($o -eq [IntPtr]::Zero) { Check "$name maximised has a cover" $false; return }
+  $f = Frame $h; $x = [int](($f.L + $f.Rt) / 2); $y = $f.T + 12
+  MoveTo $x $y; Start-Sleep -Milliseconds 300
+  [W]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 200
+  $behind = 0
+  for ($i = 1; $i -le 30; $i++) {
+    MoveTo ($x + $i * 4) ($y + $i * 8)
+    Start-Sleep -Milliseconds 15
+    # (the first few steps are the window letting go)
+    if ($i -le 5) { continue }
+    $f = Frame $h; $c = Rect $o
+    # (the cover reaches the window's edge on the side the buttons are on, and its top)
+    $gap = [Math]::Min([Math]::Abs($f.Rt - $c.Rt), [Math]::Abs($c.L - $f.L))
+    if ($gap -gt 2 -or [Math]::Abs($c.T - $f.T) -gt 2) { $behind++ }
+  }
+  [W]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 500
+  Check "$name is pulled loose from maximised" (-not [W]::IsZoomed($h))
+  Write-Host "INFO $name pulled loose, cover behind in $behind of 25 looks"
+  Check "$name cover stays with a window pulled loose" ($behind -le 2)
+  [void][W]::MoveWindow($h, $was.L, $was.T, $was.Rt - $was.L, $was.B - $was.T, $true); Start-Sleep 2
+}
 function Click($x, $y) {
   [void][W]::SetCursorPos($x, $y); Start-Sleep -Milliseconds 400
   [W]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 80; [W]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
@@ -168,6 +194,8 @@ function Try-Program($name, $process, $side) {
   } else {
     Check "$name no line or box beside the circles" ((Seam $name $h) -eq 0)
     Drag $name $h
+    Front $h
+    Unstick $name $h
     Front $h
     # (the desktop is clicked, so the window is no longer the one in front and its title bar changes)
     [void][W]::SetCursorPos(6, $screen.Height - 80); [W]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); [W]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
@@ -273,28 +301,8 @@ $script:failed = $counted
 Stop-Process -Name notepad -Force -ErrorAction SilentlyContinue
 Stop-Process -Id $old.Id -Force -ErrorAction SilentlyContinue; Start-Sleep 2
 
-# A program run as administrator takes no messages from an ordinary one, so its buttons must be left alone. This script runs as
-# administrator; a copy of the add-on labelled "medium" runs as an ordinary program does.
-$plain = Join-Path $env:TEMP 'plain'; New-Item -ItemType Directory -Force $plain | Out-Null
-Copy-Item $Addon (Join-Path $plain 'trafficlights.exe')
-foreach ($exe in (Join-Path $plain 'trafficlights.exe'), (Join-Path $before 'trafficlights.exe')) { & icacls $exe /setintegritylevel Medium | Out-Null }
-Start-Process notepad; Start-Sleep 8; $h = MainWindow 'notepad'
-$run = Start-Process (Join-Path $before 'trafficlights.exe') -ArgumentList '--start' -PassThru
-Start-Sleep 5; Front $h
-$d = Dots $h
-if ($d.red) {
-  Click $d.red[0] $d.red[1]
-  Write-Host "INFO version 0.1.5 laid circles over an administrator's window; its red one closed it: $(-not [W]::IsWindow($h))"
-} else { Write-Host "INFO version 0.1.5 laid no circles over an administrator's window" }
-Stop-Process -Id $run.Id -Force; Start-Sleep 2
-if (-not [W]::IsWindow($h)) { Start-Process notepad; Start-Sleep 8; $h = MainWindow 'notepad' }
-$run = Start-Process (Join-Path $plain 'trafficlights.exe') -ArgumentList '--start' -PassThru
-Start-Sleep 5; Front $h
-$d = Dots $h
-Check "an administrator's window keeps its own buttons" (((Cover $h) -eq [IntPtr]::Zero) -and -not $d.red -and -not $run.HasExited)
-Stop-Process -Id $run.Id -Force; Start-Sleep 2
-
 # an updated copy opened while the old one still runs takes its place
+Start-Process notepad; Start-Sleep 8; $h = MainWindow 'notepad'
 $run = Start-Process (Join-Path $before 'trafficlights.exe') -ArgumentList '--start' -PassThru
 Start-Sleep 4
 $lights = Start-Process (Join-Path $dir 'trafficlights.exe') -PassThru

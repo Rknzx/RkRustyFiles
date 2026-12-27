@@ -315,15 +315,6 @@ fn hit(h: HWND, x: i32, y: i32) -> Option<u32> {
     (sent.0 != 0).then_some(answer as u32)
 }
 
-/// Whether Windows keeps this program's messages from the window: one run as administrator takes none, so a circle laid over
-/// it would do nothing, and would hide the button that does.
-fn refuses_us(h: HWND, frame: RECT) -> bool {
-    // SAFETY: the thread's own error slot
-    unsafe { SetLastError(ERROR_SUCCESS) };
-    // SAFETY: a plain read of that slot
-    hit(h, frame.left, frame.top).is_none() && unsafe { GetLastError() } == ERROR_ACCESS_DENIED
-}
-
 fn kind_of(hit: u32) -> Option<Kind> {
     match hit {
         HTCLOSE => Some(Kind::Close),
@@ -745,7 +736,7 @@ fn look() {
             let key = h.0 as isize;
             if may_ask > 0 && all.get(&key).is_none_or(|l| l.asked_size != size || l.asked.elapsed() >= ASK_AGAIN) {
                 may_ask -= 1;
-                let buttons = if is_rustyfiles(h) || refuses_us(h, frame) {
+                let buttons = if is_rustyfiles(h) {
                     Vec::new()
                 } else {
                     // (where Windows draws the title bar, its word comes first: the window's own answers there are narrower than
@@ -760,11 +751,7 @@ fn look() {
                     buttons
                 };
                 if let Some(l) = all.get_mut(&key) {
-                    // (a program too busy to answer for a moment keeps its circles)
-                    if !(buttons.is_empty() && l.asked_size == size && hit(h, frame.left, frame.top).is_none()) {
-                        l.buttons = buttons;
-                    }
-                    (l.asked, l.asked_size, l.size) = (Instant::now(), size, size);
+                    (l.buttons, l.asked, l.asked_size, l.size) = (buttons, Instant::now(), size, size);
                 } else {
                     let Some(overlay) = new_overlay() else { continue };
                     // SAFETY: a read of the system's window colour, for a title bar that has not been seen yet
