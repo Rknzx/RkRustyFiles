@@ -19,6 +19,7 @@ public static class W {
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out R r);
   [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr h, int x, int y, int w, int ht, bool r);
   [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr h, int i);
+  [DllImport("user32.dll")] public static extern bool SystemParametersInfo(uint action, uint value, IntPtr data, uint how);
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
   [DllImport("user32.dll")] public static extern void mouse_event(uint f, int x, int y, uint d, UIntPtr e);
   [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr h, int a, out R r, int n);
@@ -229,6 +230,8 @@ $dir = Join-Path $root 'trafficlights/test'
 New-Item -ItemType Directory -Force $dir | Out-Null
 Copy-Item $Addon (Join-Path $dir 'trafficlights.exe')
 $lights = Start-Process (Join-Path $dir 'trafficlights.exe') -ArgumentList '--start' -PassThru
+# as on a person's PC: a window being dragged moves with the mouse (a server moves only its outline until it is let go of)
+[void][W]::SystemParametersInfo(0x25, 1, [IntPtr]::Zero, 2)
 $screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
 Write-Host "INFO screen $($screen.Width)x$($screen.Height)"
 
