@@ -84,7 +84,7 @@ function Click($x, $y) {
   [W]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 80; [W]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
   Start-Sleep -Milliseconds 1500
 }
-function Front($h) { [void][W]::ShowWindow($h, 9); [void][W]::SetForegroundWindow($h); Start-Sleep 3 }
+function Front($h) { if ([W]::IsIconic($h)) { [void][W]::ShowWindow($h, 9) }; [void][W]::SetForegroundWindow($h); Start-Sleep 3 }
 
 # one program: the circles stand in its corner, close together and in order; only they take a click; each does its job
 function Try-Program($name, $process, $side) {
@@ -107,10 +107,17 @@ function Try-Program($name, $process, $side) {
 
   # a click between two circles, just off one, and where the program's own button was, must do nothing
   $zoom = [W]::IsZoomed($h)
-  Click ([int](($d.red[0] + $d.yellow[0]) / 2)) $d.red[1]
-  Click $d.green[0] ($d.green[1] + 11)
-  Click ($d.green[0] + $inward * 45) $d.green[1]
-  Check "$name ignores clicks beside the circles" ([W]::IsWindow($h) -and [W]::IsWindowVisible($h) -and -not [W]::IsIconic($h) -and [W]::IsZoomed($h) -eq $zoom)
+  $beside = @(
+    @('between two circles', [int](($d.red[0] + $d.yellow[0]) / 2), $d.red[1]),
+    @('just under one', $d.green[0], ($d.green[1] + 11)),
+    @('past the last one', ($d.green[0] + $inward * 45), $d.green[1]),
+    @('where a button was', ($d.green[0] + $inward * 75), $d.green[1]))
+  foreach ($spot in $beside) {
+    Click $spot[1] $spot[2]
+    $same = [W]::IsWindow($h) -and [W]::IsWindowVisible($h) -and -not [W]::IsIconic($h) -and [W]::IsZoomed($h) -eq $zoom
+    Check "$name ignores a click $($spot[0]) at $($spot[1]),$($spot[2])" $same
+    if (-not $same) { Front $h }
+  }
 
   Click $d.green[0] $d.green[1]
   Check "$name green maximises or restores" ([W]::IsZoomed($h) -ne $zoom)

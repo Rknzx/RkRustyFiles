@@ -234,6 +234,14 @@ fn kind_of(hit: u32) -> Option<Kind> {
     }
 }
 
+/// Whether Windows draws the window's title bar: the program's own area starts below it.
+fn standard_title_bar(h: HWND, frame: RECT) -> bool {
+    let mut top = POINT::default();
+    // SAFETY: plain reads
+    let (read, dpi) = unsafe { (ClientToScreen(h, &mut top).as_bool(), GetDpiForWindow(h).max(96) as i32) };
+    read && top.y - frame.top >= 24 * dpi / 96
+}
+
 /// Whether the window is one of rustyfiles' own.
 fn is_rustyfiles(h: HWND) -> bool {
     let mut id = 0u32;
@@ -277,7 +285,10 @@ fn rustyfiles_buttons(h: HWND, frame: RECT) -> Vec<Button> {
         .map(|(i, &kind)| {
             let inner = i as i32 * px(34);
             let left = if at_left { inner } else { frame.right - frame.left - inner - px(34) };
-            Button { kind, left, right: left + px(34), height: px(32) }
+            // (a little past the innermost one: its edge was left showing by a pixel or two)
+            let past = if i + 1 == kinds.len() { px(4) } else { 0 };
+            let (left, right) = if at_left { (left, left + px(34) + past) } else { (left - past, left + px(34)) };
+            Button { kind, left, right, height: px(32) }
         })
         .collect()
 }
@@ -523,7 +534,12 @@ fn look() {
                 let buttons = if is_rustyfiles(h) {
                     rustyfiles_buttons(h, frame)
                 } else {
-                    let mut buttons = ask_buttons(h, frame);
+                    // (where Windows draws the title bar, its word comes first: the window's own answers there are narrower than
+                    // the buttons drawn, and the outermost one stayed in sight)
+                    let mut buttons = if standard_title_bar(h, frame) { windows_buttons(h, frame) } else { Vec::new() };
+                    if buttons.is_empty() {
+                        buttons = ask_buttons(h, frame);
+                    }
                     if buttons.is_empty() {
                         buttons = windows_buttons(h, frame);
                     }
