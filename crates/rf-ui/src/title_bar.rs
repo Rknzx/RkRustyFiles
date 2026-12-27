@@ -3,7 +3,7 @@
 use gpui::{AnyElement, App, Div, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels,
     RenderOnce, Role, SharedString, Stateful, StatefulInteractiveElement, Styled, TitlebarOptions,
     Window, WindowButton, WindowButtonLayout, WindowControlArea, WindowControls, WindowDecorations,
-    WindowOptions, point, rgb, transparent_black};
+    WindowOptions, div, point, px, rgb, transparent_black};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use gpui::MouseButton;
 
@@ -46,6 +46,27 @@ pub struct TitleBar {
     pub labels: Labels,
     pub height: Pixels,
     pub content: AnyElement,
+    /// The buttons drawn as the Traffic Lights add-on's red, green and yellow dots (it is on).
+    pub dots: bool,
+}
+
+/// A window button as one of the Traffic Lights add-on's dots. Only the dot itself answers the pointer; the sizes and colours
+/// are the ones the add-on draws over other programs' windows.
+fn dot(button: WindowButton, labels: Labels, maximized: bool) -> Stateful<Div> {
+    let (area, _, name) = labels.control(button, maximized);
+    let (fill, under): (u32, u32) = match button {
+        WindowButton::Close => (0xff5f57, 0xc74a44),
+        WindowButton::Maximize => (0x28c840, 0x1f9c32),
+        WindowButton::Minimize => (0xfebc2e, 0xc69324),
+    };
+    let dot = div().id("dot").size(px(12.)).rounded_full().bg(rgb(fill))
+        .hover(move |s| s.bg(rgb(under)))
+        .window_control_area(area);
+    let cell = h_flex().id(button.id()).role(Role::Button).aria_label(SharedString::new_static(name))
+        .w(px(20.)).h_full().flex_shrink_0().justify_center()
+        .child(dot);
+    // (the close dot's middle stands 18 px in from the window's corner; the row is mirrored as a whole from right to left)
+    if button == WindowButton::Close { cell.mr(px(8.)) } else { cell }
 }
 
 const STANDARD: WindowButtonLayout = WindowButtonLayout {
@@ -145,8 +166,11 @@ impl RenderOnce for TitleBar {
         controls.minimize &= window.is_minimizable();
         controls.maximize &= window.is_resizable();
         let maximized = window.is_maximized();
+        let dots = self.dots;
         let buttons = |group| {
-            visible(group, controls).map(move |b| self.surface.button(b, self.labels, maximized, side))
+            visible(group, controls).map(move |b| {
+                if dots { dot(b, self.labels, maximized) } else { self.surface.button(b, self.labels, maximized, side) }
+            })
         };
         // GPUI mirrors the entire row, including the inset and the button order.
         let mut bar = h_flex().id("title-bar").w_full().flex_shrink_0().h(self.height)

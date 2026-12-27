@@ -527,6 +527,23 @@ fn caption_labels() -> Labels {
     labels
 }
 
+/// Whether the Traffic Lights add-on is running. It holds this name, and leaves rustyfiles' windows to rustyfiles, which draws
+/// the dots itself: they are part of the window, so they move with it and stand on its own background.
+fn traffic_lights_on() -> bool {
+    #[cfg(windows)]
+    {
+        use windows::Win32::System::Threading::{OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE};
+        // SAFETY: a look-up by name; the handle it gives is closed at once
+        unsafe {
+            OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, windows::core::w!("Local\\RustyfilesTrafficLights"))
+                .map(|h| windows::Win32::Foundation::CloseHandle(h))
+                .is_ok()
+        }
+    }
+    #[cfg(not(windows))]
+    false
+}
+
 impl Palette {
     pub(crate) fn title_bar(&self, height: Pixels, content: impl IntoElement) -> TitleBar {
         TitleBar {
@@ -534,6 +551,7 @@ impl Palette {
             labels: caption_labels(),
             height,
             content: content.into_any_element(),
+            dots: traffic_lights_on(),
         }
     }
 

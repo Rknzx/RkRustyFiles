@@ -2,7 +2,7 @@
 name = "rf-lights"
 description = "The Traffic Lights add-on: red, yellow and green circles over every window's close, minimise and maximise buttons"
 # (its own version: the add-on list pins one build of it)
-version = "0.1.5"
+version = "0.1.6"
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
@@ -12,5 +12,5 @@ name = "trafficlights"
 path = "src/main.rs"
 
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_UI_HiDpi", "Win32_Graphics_Gdi", "Win32_Graphics_Dwm", "Win32_System_Threading", "Win32_System_LibraryLoader", "Win32_Security"] }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_UI_HiDpi", "Win32_UI_Accessibility", "Win32_Graphics_Gdi", "Win32_Graphics_Dwm", "Win32_System_Threading", "Win32_System_LibraryLoader", "Win32_Security"] }
 windows-registry = "0.6"

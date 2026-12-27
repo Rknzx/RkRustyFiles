@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
@@ -7,6 +7,7 @@ use windows::Win32::Graphics::Dwm::{DWMWA_CAPTION_BUTTON_BOUNDS, DWMWA_CLOAKED, 
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{CreateMutexW, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW};
+use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook};
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetProcessDpiAwarenessContext};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, PCWSTR, w};
@@ -18,8 +19,13 @@ const RUN_NAME: &str = "rustyfiles Traffic Lights";
 
 /// How often the windows are looked at.
 const EVERY_MS: u32 = 30;
-/// How often a window is asked for its buttons again, and its title bar's colour looked at, with nothing changed.
+/// How often a window is asked for its buttons again with nothing changed.
 const ASK_AGAIN: Duration = Duration::from_millis(1500);
+/// How often the title bar's colour is read for a window behind; the window in front is read at every look.
+const READ_AGAIN: Duration = Duration::from_millis(300);
+/// After another window came to the front, or one was let go of, every title bar is read at every look for this long: the
+/// colours fade from one to the other.
+const FRESH_FOR: Duration = Duration::from_millis(600);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
@@ -38,13 +44,23 @@ struct Button {
 }
 
 /// A circle as drawn: where its middle is in the overlay (device px).
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 struct Spot {
     kind: Kind,
     x: i32,
     y: i32,
     /// How far from its middle it takes the pointer: the circle itself.
     reach: i32,
+}
+
+/// What is drawn in an overlay: it is drawn again only when this changes.
+#[derive(Clone, PartialEq)]
+struct Picture {
+    size: (i32, i32),
+    spots: Vec<Spot>,
+    back: Vec<u32>,
+    /// The circle under the pointer.
+    under: Option<usize>,
 }
 
 struct Lights {
@@ -54,15 +70,27 @@ struct Lights {
     pressed: Option<Kind>,
     buttons: Vec<Button>,
     asked: Instant,
+    /// The visible window's size when it was asked, and the one the buttons are placed for now.
+    asked_size: (i32, i32),
     size: (i32, i32),
-    /// The title bar's colour beside the buttons (0x00BBGGRR), so that the program's own marks are covered.
-    back: u32,
-    drawn: Option<(RECT, u32, Option<usize>)>,
+    /// The window's own size, and how far inside it the visible window lies (the resize borders are not drawn).
+    window: (i32, i32),
+    insets: RECT,
+    /// The title bar's colour row by row from its top (0x00RRGGBB), so that the program's own marks are covered.
+    back: Vec<u32>,
+    /// When the title bar's colour was last read.
+    read: Option<Instant>,
+    drawn: Option<Picture>,
+    /// Where the overlay stands on screen.
+    at: (i32, i32),
     seen: bool,
 }
 
 thread_local! {
     static ALL: RefCell<HashMap<isize, Lights>> = RefCell::new(HashMap::new());
+    /// The window its user is moving or resizing, or 0.
+    static MOVING: Cell<isize> = const { Cell::new(0) };
+    static FRESH_UNTIL: Cell<Option<Instant>> = const { Cell::new(None) };
 }
 
 fn wide(s: &str) -> Vec<u16> {
@@ -129,6 +157,15 @@ pub fn run() {
         }
         let Ok(control) = CreateWindowExW(WS_EX_TOOLWINDOW, CONTROL, w!(""), WS_POPUP, 0, 0, 0, 0, None, None, Some(module.into()), None) else { return };
         SetTimer(Some(control), 1, EVERY_MS, None);
+        for (first, last) in [
+            (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND),
+            (EVENT_SYSTEM_MOVESIZESTART, EVENT_SYSTEM_MOVESIZEEND),
+            (EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND),
+            (EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE),
+            (EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE),
+        ] {
+            SetWinEventHook(first, last, None, Some(on_event), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+        }
         if !has("--start") {
             at_sign_in(true);
             say("Traffic Lights are on, and will start when you sign in. Open the add-on again to turn them off.");
@@ -183,6 +220,32 @@ unsafe extern "system" fn control_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) 
             _ => DefWindowProcW(h, m, wp, lp),
         }
     }
+}
+
+/// What Windows tells of other programs' windows, on this thread between two messages.
+unsafe extern "system" fn on_event(_: HWINEVENTHOOK, event: u32, h: HWND, object: i32, child: i32, _: u32, _: u32) {
+    if object != OBJID_WINDOW.0 || child != 0 || h.0.is_null() {
+        return;
+    }
+    match event {
+        EVENT_OBJECT_LOCATIONCHANGE => follow(h),
+        EVENT_SYSTEM_MOVESIZESTART => MOVING.set(h.0 as isize),
+        EVENT_SYSTEM_MOVESIZEEND => {
+            MOVING.set(0);
+            freshen();
+            look();
+        }
+        EVENT_SYSTEM_FOREGROUND | EVENT_SYSTEM_MINIMIZEEND => {
+            freshen();
+            look();
+        }
+        EVENT_SYSTEM_MINIMIZESTART | EVENT_OBJECT_HIDE | EVENT_OBJECT_DESTROY => hide(h),
+        _ => {}
+    }
+}
+
+fn freshen() {
+    FRESH_UNTIL.set(Some(Instant::now() + FRESH_FOR));
 }
 
 unsafe extern "system" fn collect(h: HWND, found: LPARAM) -> BOOL {
@@ -242,7 +305,7 @@ fn standard_title_bar(h: HWND, frame: RECT) -> bool {
     read && top.y - frame.top >= 24 * dpi / 96
 }
 
-/// Whether the window is one of rustyfiles' own.
+/// Whether the window is one of rustyfiles' own, which draws the circles itself while this runs.
 fn is_rustyfiles(h: HWND) -> bool {
     let mut id = 0u32;
     let mut name = [0u16; 512];
@@ -256,41 +319,6 @@ fn is_rustyfiles(h: HWND) -> bool {
         read
     };
     read && String::from_utf16_lossy(&name[..len as usize]).to_lowercase().ends_with("\\rustyfiles.exe")
-}
-
-/// Whether rustyfiles' interface runs from the right, read from the `look.json` it keeps in the add-ons folder (two folders above
-/// the add-on's own version folder).
-fn rustyfiles_from_right() -> bool {
-    let Some(folder) = std::env::current_exe().ok().and_then(|p| Some(p.parent()?.parent()?.parent()?.to_path_buf())) else { return false };
-    let Ok(look) = std::fs::read_to_string(folder.join("look.json")) else { return false };
-    let Some(after) = look.split_once("\"language\"").map(|(_, a)| a) else { return false };
-    let Some(language) = after.split('"').nth(1) else { return false };
-    ["he", "ar", "fa", "ur"].iter().any(|l| language == *l || language.starts_with(&format!("{l}-")))
-}
-
-/// rustyfiles' own buttons. Its windows answer `WM_NCHITTEST` for where the pointer last was, not for the point asked, so they are
-/// not asked: the buttons are 34 wide, at the right end, or the left one in a right-to-left language, the close button outermost.
-fn rustyfiles_buttons(h: HWND, frame: RECT) -> Vec<Button> {
-    // SAFETY: plain reads of a window's state
-    let (style, dpi) = unsafe { (GetWindowLongW(h, GWL_STYLE) as u32, GetDpiForWindow(h).max(96) as i32) };
-    if style & WS_CAPTION.0 != WS_CAPTION.0 || style & WS_SYSMENU.0 == 0 {
-        return Vec::new();
-    }
-    let px = |v: i32| v * dpi / 96;
-    let kinds: &[Kind] = if style & (WS_MINIMIZEBOX.0 | WS_MAXIMIZEBOX.0) == 0 { &[Kind::Close] } else { &[Kind::Close, Kind::Maximise, Kind::Minimise] };
-    let at_left = rustyfiles_from_right();
-    kinds
-        .iter()
-        .enumerate()
-        .map(|(i, &kind)| {
-            let inner = i as i32 * px(34);
-            let left = if at_left { inner } else { frame.right - frame.left - inner - px(34) };
-            // (a little past the innermost one: its edge was left showing by a pixel or two)
-            let past = if i + 1 == kinds.len() { px(4) } else { 0 };
-            let (left, right) = if at_left { (left, left + px(34) + past) } else { (left - past, left + px(34)) };
-            Button { kind, left, right, height: px(32) }
-        })
-        .collect()
 }
 
 /// The window's buttons as it tells them: looked for from the corner they usually stand in, then from the other one. A program in
@@ -330,8 +358,12 @@ fn ask_from(h: HWND, frame: RECT, from_left: bool) -> Vec<Button> {
     for b in &mut found {
         let x = frame.left + (b.left + b.right) / 2;
         let mut height = px(24);
-        while height < px(48) && hit(h, x, frame.top + height) .and_then(kind_of) == Some(b.kind) {
+        while height < px(48) && hit(h, x, frame.top + height).and_then(kind_of) == Some(b.kind) {
             height += step;
+        }
+        // (back to the last row that is still the button: a step too far lay over what is under the title bar)
+        while height > px(24) && hit(h, x, frame.top + height - 1).and_then(kind_of) != Some(b.kind) {
+            height -= 1;
         }
         b.height = height;
     }
@@ -362,31 +394,76 @@ fn windows_buttons(h: HWND, frame: RECT) -> Vec<Button> {
     kinds.iter().enumerate().map(|(i, &kind)| Button { kind, left: left + i as i32 * each, right: left + (i as i32 + 1) * each, height }).collect()
 }
 
-/// The colour on screen just inward of the buttons, when nothing lies over the window there.
-fn back_colour(h: HWND, frame: RECT, buttons: &[Button]) -> Option<u32> {
-    let (low, high) = (buttons.iter().map(|b| b.left).min()?, buttons.iter().map(|b| b.right).max()?);
-    let inward = if low > (frame.right - frame.left) / 2 { low - 6 } else { high + 6 };
-    let point = POINT { x: frame.left + inward, y: frame.top + buttons[0].height / 2 };
-    // SAFETY: plain calls; the screen's device context is released before returning
+/// The part of the title bar the overlay covers: the buttons, out to the window's own edge where they nearly reach it (a
+/// program lights the whole of a button under the pointer, and a line of it showed beside the cover).
+fn area_of(buttons: &[Button], frame: RECT, dpi: i32) -> Option<RECT> {
+    let low = buttons.iter().map(|b| b.left).min()?;
+    let high = buttons.iter().map(|b| b.right).max()?;
+    let tall = buttons.iter().map(|b| b.height).max()?;
+    let near = 12 * dpi / 96;
+    let low = if low < near { 0 } else { low };
+    let width = frame.right - frame.left;
+    let high = if width - high < near { width } else { high };
+    Some(RECT { left: frame.left + low, top: frame.top, right: frame.left + high, bottom: frame.top + tall })
+}
+
+/// The title bar's colour row by row, read just inward of the cover, so that the cover is drawn like the bar beside it and a
+/// line along the window's top or under the bar runs on. Three columns, so that a mark in one is outvoted. `None` when
+/// something else lies over the window there.
+fn read_back(h: HWND, area: RECT, frame: RECT, dpi: i32) -> Option<Vec<u32>> {
+    let at_left = area.left + area.right < frame.left + frame.right;
+    let middle = (area.top + area.bottom) / 2;
+    let columns: Vec<i32> = [2, 6, 12]
+        .iter()
+        .map(|d| if at_left { area.right + d * dpi / 96 } else { area.left - 1 - d * dpi / 96 })
+        // SAFETY: a plain look-up of what is at a point
+        .filter(|&x| unsafe { GetAncestor(WindowFromPoint(POINT { x, y: middle }), GA_ROOT) } == h)
+        .collect();
+    let (low, high) = (*columns.iter().min()?, *columns.iter().max()?);
+    let (wide, tall) = (high - low + 1, area.bottom - area.top);
+    if tall <= 0 {
+        return None;
+    }
+    let info = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: wide, biHeight: -tall, biPlanes: 1, biBitCount: 32, ..Default::default() }, ..Default::default() };
+    // SAFETY: a top-down 32 bit bitmap of wide by tall, read only inside those bounds, then released with its device contexts
     unsafe {
-        if GetAncestor(WindowFromPoint(point), GA_ROOT) != h {
-            return None;
-        }
         let screen = GetDC(None);
-        let colour = GetPixel(screen, point.x, point.y);
+        let dc = CreateCompatibleDC(Some(screen));
+        let mut bits = std::ptr::null_mut();
+        let mut rows = None;
+        if let Ok(bitmap) = CreateDIBSection(Some(screen), &info, DIB_RGB_COLORS, &mut bits, None, 0) {
+            let before = SelectObject(dc, bitmap.into());
+            if BitBlt(dc, 0, 0, wide, tall, Some(screen), low, area.top, SRCCOPY).is_ok() {
+                let _ = GdiFlush();
+                let pixels = std::slice::from_raw_parts(bits.cast::<u32>(), (wide * tall) as usize);
+                rows = Some((0..tall).map(|y| agreed(&columns.iter().map(|x| pixels[(y * wide + x - low) as usize] & 0x00ff_ffff).collect::<Vec<_>>())).collect());
+            }
+            SelectObject(dc, before);
+            let _ = DeleteObject(bitmap.into());
+        }
+        let _ = DeleteDC(dc);
         ReleaseDC(None, screen);
-        (colour.0 != CLR_INVALID).then_some(colour.0)
+        rows
     }
 }
 
-/// The circles for a set of buttons, close together as on a Mac: red at the window's outer corner, then yellow, then green,
-/// whichever side the program has its buttons on. `area` is what the overlay covers (screen px).
+/// The colour the two farther columns agree on, else the nearest one's.
+fn agreed(columns: &[u32]) -> u32 {
+    match columns {
+        [_, b, c] if b == c => *b,
+        _ => columns[0],
+    }
+}
+
+/// The circles for a set of buttons, close together, in the places Windows has them: close at the window's outer corner (red),
+/// then size (green), then hide (yellow), whichever side the program has its buttons on. `area` is what the overlay covers
+/// (screen px).
 fn spots_of(area: RECT, frame: RECT, buttons: &[Button], dpi: i32) -> Vec<Spot> {
     let px = |v: i32| v * dpi / 96;
     let tall = buttons.iter().map(|b| b.height).max().unwrap_or(0);
     let low = buttons.iter().map(|b| b.left).min().unwrap_or(0);
     let at_left = low < (frame.right - frame.left) / 2;
-    [Kind::Close, Kind::Minimise, Kind::Maximise]
+    [Kind::Close, Kind::Maximise, Kind::Minimise]
         .into_iter()
         .filter(|k| buttons.iter().any(|b| b.kind == *k))
         .enumerate()
@@ -419,7 +496,7 @@ fn act(target: HWND, kind: Kind) {
 }
 
 /// Draws the circles into the overlay, over `area` (screen px), on the title bar's own colour.
-fn draw(overlay: HWND, area: RECT, spots: &[Spot], back: u32, under_pointer: Option<usize>, dpi: i32) {
+fn draw(overlay: HWND, area: RECT, picture: &Picture, dpi: i32) {
     let (w, h) = (area.right - area.left, area.bottom - area.top);
     if w <= 0 || h <= 0 {
         return;
@@ -432,12 +509,12 @@ fn draw(overlay: HWND, area: RECT, spots: &[Spot], back: u32, under_pointer: Opt
         let mut bits = std::ptr::null_mut();
         if let Ok(bitmap) = CreateDIBSection(Some(screen), &info, DIB_RGB_COLORS, &mut bits, None, 0) {
             let pixels = std::slice::from_raw_parts_mut(bits.cast::<u32>(), (w * h) as usize);
-            let back_rgb = [(back & 0xff) as f32, (back >> 8 & 0xff) as f32, (back >> 16 & 0xff) as f32];
             let radius = 6.0 * dpi as f32 / 96.0;
             for y in 0..h {
+                let back = picture.back.get(y as usize).or(picture.back.last()).copied().unwrap_or(0x00ff_ffff);
                 for x in 0..w {
-                    let mut rgb = back_rgb;
-                    for (i, b) in spots.iter().enumerate() {
+                    let mut rgb = [(back >> 16 & 0xff) as f32, (back >> 8 & 0xff) as f32, (back & 0xff) as f32];
+                    for (i, b) in picture.spots.iter().enumerate() {
                         let (cx, cy) = (b.x as f32, b.y as f32);
                         let distance = ((x as f32 + 0.5 - cx).powi(2) + (y as f32 + 0.5 - cy).powi(2)).sqrt();
                         let cover = (radius + 0.5 - distance).clamp(0.0, 1.0);
@@ -449,7 +526,7 @@ fn draw(overlay: HWND, area: RECT, spots: &[Spot], back: u32, under_pointer: Opt
                             Kind::Minimise => [254.0, 188.0, 46.0],
                             Kind::Maximise => [40.0, 200.0, 64.0],
                         };
-                        if under_pointer == Some(i) {
+                        if picture.under == Some(i) {
                             colour = colour.map(|c| c * 0.78);
                         }
                         for k in 0..3 {
@@ -501,14 +578,103 @@ fn stack(overlay: HWND, target: HWND) {
     }
 }
 
+/// Draws the cover of a window standing at `frame` where it belongs, or moves it there when nothing in it changed.
+fn paint(l: &mut Lights, area: RECT, frame: RECT, dpi: i32) {
+    let mut pointer = POINT::default();
+    // SAFETY: plain read
+    let _ = unsafe { GetCursorPos(&mut pointer) };
+    l.spots = spots_of(area, frame, &l.buttons, dpi);
+    let under = spot_at(&l.spots, pointer.x - area.left, pointer.y - area.top);
+    let picture = Picture { size: (area.right - area.left, area.bottom - area.top), spots: l.spots.clone(), back: l.back.clone(), under };
+    if l.drawn.as_ref() != Some(&picture) {
+        draw(l.overlay, area, &picture, dpi);
+        l.drawn = Some(picture);
+    } else if l.at != (area.left, area.top) {
+        // SAFETY: our own window
+        let _ = unsafe { SetWindowPos(l.overlay, None, area.left, area.top, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE) };
+    }
+    l.at = (area.left, area.top);
+}
+
+/// A window whose size changed keeps its buttons the same distance from their corner, until it is asked again.
+fn resize(l: &mut Lights, size: (i32, i32)) {
+    if l.size == size {
+        return;
+    }
+    if l.buttons.iter().map(|b| b.left).min().is_some_and(|low| low >= l.size.0 / 2) {
+        let wider = size.0 - l.size.0;
+        for b in &mut l.buttons {
+            (b.left, b.right) = (b.left + wider, b.right + wider);
+        }
+    }
+    l.size = size;
+}
+
+/// The window moved or changed size: its cover goes with it at once.
+fn follow(h: HWND) {
+    ALL.with(|all| {
+        // (busy: a look is under way, and places it)
+        let Ok(mut all) = all.try_borrow_mut() else { return };
+        let Some(l) = all.get_mut(&(h.0 as isize)) else { return };
+        let mut window = RECT::default();
+        // SAFETY: plain reads
+        let (read, dpi) = unsafe { (GetWindowRect(h, &mut window).is_ok(), GetDpiForWindow(h).max(96) as i32) };
+        // SAFETY: a plain read
+        if !read || unsafe { IsIconic(h) }.as_bool() {
+            return;
+        }
+        // (the window's own rectangle is the fresh one while it moves; a changed size changes the borders too)
+        let frame = if (window.right - window.left, window.bottom - window.top) == l.window {
+            RECT { left: window.left + l.insets.left, top: window.top + l.insets.top, right: window.right - l.insets.right, bottom: window.bottom - l.insets.bottom }
+        } else {
+            let Some(frame) = frame_of(h) else { return };
+            frame
+        };
+        resize(l, (frame.right - frame.left, frame.bottom - frame.top));
+        if let Some(area) = area_of(&l.buttons, frame, dpi) {
+            paint(l, area, frame, dpi);
+        }
+    });
+}
+
+fn hide(h: HWND) {
+    ALL.with(|all| {
+        let Ok(mut all) = all.try_borrow_mut() else { return };
+        if let Some(l) = all.get_mut(&(h.0 as isize)) {
+            // SAFETY: our own window
+            let _ = unsafe { ShowWindow(l.overlay, SW_HIDE) };
+            l.drawn = None;
+        }
+    });
+}
+
+/// Whether the window's user still has hold of it (the word that they let go can be missed).
+fn still_moving(h: HWND) -> bool {
+    let mut info = GUITHREADINFO { cbSize: size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+    // SAFETY: plain reads; `info` states its own size
+    unsafe { IsWindow(Some(h)).as_bool() && GetGUIThreadInfo(GetWindowThreadProcessId(h, None), &mut info).is_ok() && info.flags.0 & GUI_INMOVESIZE.0 != 0 }
+}
+
 fn look() {
+    // (while a window is being moved nothing else is done: asking and reading would hold the cover back)
+    let moving = MOVING.get();
+    if moving != 0 {
+        let h = HWND(moving as *mut _);
+        if still_moving(h) {
+            follow(h);
+            return;
+        }
+        MOVING.set(0);
+    }
     let mut windows: Vec<HWND> = Vec::new();
     // SAFETY: the vector outlives the enumeration, which calls back on this thread
     let _ = unsafe { EnumWindows(Some(collect), LPARAM((&raw mut windows) as isize)) };
     let mut pointer = POINT::default();
-    // SAFETY: plain read
-    let _ = unsafe { GetCursorPos(&mut pointer) };
-    ALL.with_borrow_mut(|all| {
+    // SAFETY: plain reads
+    let (_, front) = unsafe { (GetCursorPos(&mut pointer), GetForegroundWindow()) };
+    let fresh = FRESH_UNTIL.get().is_some_and(|until| Instant::now() < until);
+    ALL.with(|all| {
+        let Ok(mut all) = all.try_borrow_mut() else { return };
         all.values_mut().for_each(|l| l.seen = false);
         // (asking a window costs a few dozen messages: a few windows a look, the rest in the next ones)
         let mut may_ask = 3;
@@ -527,12 +693,18 @@ fn look() {
             if size.0 < 150 || size.1 < 80 {
                 continue;
             }
+            let mut window = RECT::default();
+            // SAFETY: plain reads
+            let (read, dpi) = unsafe { (GetWindowRect(h, &mut window).is_ok(), GetDpiForWindow(h).max(96) as i32) };
+            if !read {
+                continue;
+            }
+            let insets = RECT { left: frame.left - window.left, top: frame.top - window.top, right: window.right - frame.right, bottom: window.bottom - frame.bottom };
             let key = h.0 as isize;
-            let known = all.get(&key);
-            if may_ask > 0 && known.is_none_or(|l| l.size != size || l.asked.elapsed() >= ASK_AGAIN) {
+            if may_ask > 0 && all.get(&key).is_none_or(|l| l.asked_size != size || l.asked.elapsed() >= ASK_AGAIN) {
                 may_ask -= 1;
                 let buttons = if is_rustyfiles(h) {
-                    rustyfiles_buttons(h, frame)
+                    Vec::new()
                 } else {
                     // (where Windows draws the title bar, its word comes first: the window's own answers there are narrower than
                     // the buttons drawn, and the outermost one stayed in sight)
@@ -545,42 +717,38 @@ fn look() {
                     }
                     buttons
                 };
-                let back = back_colour(h, frame, &buttons);
-                let overlay = match known.map(|l| l.overlay) {
-                    Some(o) => o,
-                    None => match new_overlay() {
-                        Some(o) => o,
-                        None => continue,
-                    },
-                };
-                // SAFETY: a read of the system's title bar colour, for a window whose own has not been seen yet
-                let back = back.or_else(|| known.map(|l| l.back)).unwrap_or_else(|| unsafe { GetSysColor(COLOR_WINDOW) });
-                let drawn = known.and_then(|l| l.drawn);
-                all.insert(key, Lights { overlay, spots: known.map(|l| l.spots.clone()).unwrap_or_default(), pressed: known.and_then(|l| l.pressed), buttons, asked: Instant::now(), size, back, drawn, seen: true });
+                if let Some(l) = all.get_mut(&key) {
+                    (l.buttons, l.asked, l.asked_size, l.size) = (buttons, Instant::now(), size, size);
+                } else {
+                    let Some(overlay) = new_overlay() else { continue };
+                    // SAFETY: a read of the system's window colour, for a title bar that has not been seen yet
+                    let plain = unsafe { GetSysColor(COLOR_WINDOW) };
+                    let plain = (plain & 0xff) << 16 | (plain & 0xff00) | (plain >> 16 & 0xff);
+                    all.insert(key, Lights { overlay, spots: Vec::new(), pressed: None, buttons, asked: Instant::now(), asked_size: size, size, window: (0, 0), insets, back: vec![plain], read: None, drawn: None, at: (0, 0), seen: true });
+                }
             }
             let Some(l) = all.get_mut(&key) else { continue };
             l.seen = true;
-            let (Some(low), Some(high), Some(tall)) = (l.buttons.iter().map(|b| b.left).min(), l.buttons.iter().map(|b| b.right).max(), l.buttons.iter().map(|b| b.height).max()) else {
+            l.window = (window.right - window.left, window.bottom - window.top);
+            l.insets = insets;
+            resize(l, size);
+            let Some(area) = area_of(&l.buttons, frame, dpi) else {
                 // SAFETY: our own window
                 let _ = unsafe { ShowWindow(l.overlay, SW_HIDE) };
                 l.drawn = None;
                 continue;
             };
-            // SAFETY: a plain read
-            let dpi = unsafe { GetDpiForWindow(h) }.max(96) as i32;
-            // (out to the window's own edges where the buttons nearly reach them: a program lights the whole of a button under the
-            // pointer, and a line of it showed beside the overlay)
-            let near = 12 * dpi / 96;
-            let low = if low < near { 0 } else { low };
-            let high = if size.0 - high < near { size.0 } else { high };
-            let area = RECT { left: frame.left + low, top: frame.top, right: frame.left + high, bottom: frame.top + tall };
-            l.spots = spots_of(area, frame, &l.buttons, dpi);
-            let under = spot_at(&l.spots, pointer.x - area.left, pointer.y - area.top);
             stack(l.overlay, h);
-            if l.drawn != Some((area, l.back, under)) {
-                draw(l.overlay, area, &l.spots, l.back, under, dpi);
-                l.drawn = Some((area, l.back, under));
+            // (not while the pointer is on what stands right beside the cover: that lights up, and the cover would copy it)
+            let beside = 48 * dpi / 96;
+            let pointed = pointer.y >= area.top && pointer.y < area.bottom && (pointer.x >= area.right && pointer.x < area.right + beside || pointer.x < area.left && pointer.x >= area.left - beside);
+            if !pointed
+                && (h == front || fresh || l.read.is_none_or(|at| at.elapsed() >= READ_AGAIN))
+                && let Some(back) = read_back(h, area, frame, dpi)
+            {
+                (l.back, l.read) = (back, Some(Instant::now()));
             }
+            paint(l, area, frame, dpi);
         }
         all.retain(|_, l| {
             if !l.seen {
