@@ -2,8 +2,8 @@
 # pointer is moved to them and the button pressed, and the window is asked what happened. Pictures go into the log as text.
 param([string]$App = 'publish/rustyfiles.exe', [string]$Addon = 'addon/trafficlights.exe')
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-Add-Type -ReferencedAssemblies System.Drawing @'
-using System; using System.Collections.Generic; using System.Drawing; using System.Runtime.InteropServices; using System.Text;
+Add-Type @'
+using System; using System.Collections.Generic; using System.Runtime.InteropServices; using System.Text;
 public static class W {
   public delegate bool Each(IntPtr h, IntPtr l);
   [StructLayout(LayoutKind.Sequential)] public struct R { public int L, T, Rt, B; }
@@ -24,12 +24,12 @@ public static class W {
   public static List<IntPtr> Top() { var all = new List<IntPtr>(); EnumWindows((h, l) => { all.Add(h); return true; }, IntPtr.Zero); return all; }
   public static string Class(IntPtr h) { var s = new StringBuilder(128); GetClassName(h, s, 128); return s.ToString(); }
   // the middle of the pixels of one colour inside an area of a picture; null when there are fewer than twenty
-  public static int[] Find(Bitmap b, int x0, int y0, int x1, int y1, int r, int g, int bl) {
+  public static int[] Find(int[] pixels, int wide, int tall, int x0, int y0, int x1, int y1, int r, int g, int bl) {
     long sx = 0, sy = 0, n = 0;
-    for (int y = Math.Max(0, y0); y < Math.Min(b.Height, y1); y++)
-      for (int x = Math.Max(0, x0); x < Math.Min(b.Width, x1); x++) {
-        var c = b.GetPixel(x, y);
-        if (Math.Abs(c.R - r) <= 3 && Math.Abs(c.G - g) <= 3 && Math.Abs(c.B - bl) <= 3) { sx += x; sy += y; n++; }
+    for (int y = Math.Max(0, y0); y < Math.Min(tall, y1); y++)
+      for (int x = Math.Max(0, x0); x < Math.Min(wide, x1); x++) {
+        int c = pixels[y * wide + x];
+        if (Math.Abs(((c >> 16) & 255) - r) <= 3 && Math.Abs(((c >> 8) & 255) - g) <= 3 && Math.Abs((c & 255) - bl) <= 3) { sx += x; sy += y; n++; }
       }
     return n < 20 ? null : new int[] { (int)(sx / n), (int)(sy / n), (int)n };
   }
@@ -68,9 +68,14 @@ function Dots($h) {
   # (the pointer is taken away first: a circle under it is drawn darker)
   [void][W]::SetCursorPos(500, 600); Start-Sleep -Milliseconds 700
   $r = Frame $h; $img = Grab; $found = @{}
+  $all = New-Object System.Drawing.Rectangle 0, 0, $img.Width, $img.Height
+  $bits = $img.LockBits($all, [System.Drawing.Imaging.ImageLockMode]::ReadOnly, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+  $pixels = [int[]]::new($img.Width * $img.Height)
+  [System.Runtime.InteropServices.Marshal]::Copy($bits.Scan0, $pixels, 0, $pixels.Length)
+  $img.UnlockBits($bits)
   foreach ($name in $colours.Keys) {
     $c = $colours[$name]
-    $found[$name] = [W]::Find($img, $r.L, $r.T, $r.Rt, $r.T + 60, $c[0], $c[1], $c[2])
+    $found[$name] = [W]::Find($pixels, $img.Width, $img.Height, $r.L, $r.T, $r.Rt, $r.T + 60, $c[0], $c[1], $c[2])
   }
   $img.Dispose(); $found
 }
