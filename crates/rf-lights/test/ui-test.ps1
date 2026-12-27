@@ -16,6 +16,7 @@ public static class W {
   [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr h);
   [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int c);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out R r);
   [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr h, int x, int y, int w, int ht, bool r);
   [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr h, int i);
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
@@ -79,6 +80,57 @@ function Dots($h) {
   }
   $img.Dispose(); $found
 }
+function Rect($h) { $r = New-Object W+R; [void][W]::GetWindowRect($h, [ref]$r); $r }
+# the add-on's cover over a window's buttons
+function Cover($h) {
+  $f = Frame $h
+  foreach ($o in [W]::Top()) {
+    if ([W]::Class($o) -ne 'rustyfiles.TrafficLight' -or -not [W]::IsWindowVisible($o)) { continue }
+    $r = Rect $o
+    if ([Math]::Abs($r.T - $f.T) -le 2 -and $r.L -ge $f.L - 2 -and $r.Rt -le $f.Rt + 2) { return $o }
+  }
+  [IntPtr]::Zero
+}
+# how many rows of the cover's inner edge differ from the title bar just beside it: a line or a box that shows
+function Seam($name, $h) {
+  [void][W]::SetCursorPos(500, 600); Start-Sleep -Milliseconds 100
+  $o = Cover $h
+  if ($o -eq [IntPtr]::Zero) { return -1 }
+  $r = Rect $o; $f = Frame $h
+  $left = ($r.L + $r.Rt) -lt ($f.L + $f.Rt)
+  $inside = if ($left) { $r.Rt - 1 } else { $r.L }
+  $outside = if ($left) { $r.Rt + 2 } else { $r.L - 3 }
+  $img = Grab; $bad = @()
+  for ($y = $r.T; $y -lt $r.B; $y++) {
+    $a = $img.GetPixel($inside, $y); $b = $img.GetPixel($outside, $y)
+    if ([Math]::Abs($a.R - $b.R) + [Math]::Abs($a.G - $b.G) + [Math]::Abs($a.B - $b.B) -gt 9) { $bad += "$($y - $r.T)=$($a.R),$($a.G),$($a.B)/$($b.R),$($b.G),$($b.B)" }
+  }
+  $img.Dispose()
+  Write-Host "INFO $name cover $($r.Rt - $r.L)x$($r.B - $r.T), rows unlike the bar beside it: $($bad.Count) $(($bad | Select-Object -First 4) -join ' ')"
+  $bad.Count
+}
+# the window is taken by its title bar and moved, and the cover is looked at right after each step
+function Drag($name, $h) {
+  $o = Cover $h
+  if ($o -eq [IntPtr]::Zero) { Check "$name has a cover to drag" $false; return }
+  $f = Frame $h; $was = Rect $h; $w = $was; $c = Rect $o
+  $x = [int](($f.L + $f.Rt) / 2); $y = $f.T + 12
+  $dx = $c.L - $w.L; $dy = $c.T - $w.T
+  [void][W]::SetCursorPos($x, $y); Start-Sleep -Milliseconds 300
+  [W]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 200
+  $behind = 0; $moves = 30
+  for ($i = 1; $i -le $moves; $i++) {
+    [void][W]::SetCursorPos($x + $i * 8, $y + $i * 4); [W]::mouse_event(1, 0, 0, 0, [UIntPtr]::Zero)
+    Start-Sleep -Milliseconds 15
+    $w = Rect $h; $c = Rect $o
+    if ([Math]::Abs($c.L - $w.L - $dx) -gt 2 -or [Math]::Abs($c.T - $w.T - $dy) -gt 2) { $behind++ }
+  }
+  [W]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 500
+  Write-Host "INFO $name dragged $($w.L - $was.L) px, cover behind in $behind of $moves looks"
+  Check "$name window was dragged" (($w.L - $was.L) -gt 100)
+  Check "$name cover stays with the window while dragged" ($behind -le 2)
+  [void][W]::MoveWindow($h, $was.L, $was.T, $was.Rt - $was.L, $was.B - $was.T, $true); Start-Sleep 2
+}
 function Click($x, $y) {
   [void][W]::SetCursorPos($x, $y); Start-Sleep -Milliseconds 400
   [W]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 80; [W]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
@@ -101,17 +153,32 @@ function Try-Program($name, $process, $side) {
   $left = $d.red[0] -lt $mid
   Check "$name circles are on the $side" ($left -eq ($side -eq 'left'))
   $inward = if ($left) { 1 } else { -1 }
-  Check "$name order is red, yellow, green from the corner" ((($d.yellow[0] - $d.red[0]) * $inward -gt 0) -and (($d.green[0] - $d.yellow[0]) * $inward -gt 0))
-  Check "$name circles are close together" ([Math]::Abs($d.green[0] - $d.red[0]) -le 60)
+  Check "$name order is close, size, hide from the corner (red, green, yellow)" ((($d.green[0] - $d.red[0]) * $inward -gt 0) -and (($d.yellow[0] - $d.green[0]) * $inward -gt 0))
+  Check "$name circles are close together" ([Math]::Abs($d.yellow[0] - $d.red[0]) -le 60)
   Check "$name circles are level" (([Math]::Abs($d.green[1] - $d.red[1]) -le 2) -and ([Math]::Abs($d.yellow[1] - $d.red[1]) -le 2))
+
+  if ($process -eq 'rustyfiles') {
+    Check "$name draws its own circles, with nothing laid over it" ((Cover $h) -eq [IntPtr]::Zero)
+  } else {
+    Check "$name no line or box beside the circles" ((Seam $name $h) -eq 0)
+    Drag $name $h
+    Front $h
+    # (the desktop is clicked, so the window is no longer the one in front and its title bar changes)
+    [void][W]::SetCursorPos(6, $screen.Height - 80); [W]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); [W]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
+    Start-Sleep -Milliseconds 250
+    Check "$name cover follows the title bar's colour at once" ((Seam "$name in the background" $h) -eq 0)
+    Front $h
+    $d = Dots $h
+    if (-not ($d.red -and $d.yellow -and $d.green)) { Check "$name circles are still there after dragging" $false; return }
+  }
 
   # a click between two circles, just off one, and where the program's own button was, must do nothing
   $zoom = [W]::IsZoomed($h)
   $beside = @(
-    @('between two circles', [int](($d.red[0] + $d.yellow[0]) / 2), $d.red[1]),
+    @('between two circles', [int](($d.red[0] + $d.green[0]) / 2), $d.red[1]),
     @('just under one', $d.green[0], ($d.green[1] + 11)),
-    @('past the last one', ($d.green[0] + $inward * 45), $d.green[1]),
-    @('where a button was', ($d.green[0] + $inward * 75), $d.green[1]))
+    @('past the last one', ($d.yellow[0] + $inward * 25), $d.green[1]),
+    @('where a button was', ($d.yellow[0] + $inward * 55), $d.green[1]))
   foreach ($spot in $beside) {
     Click $spot[1] $spot[2]
     $same = [W]::IsWindow($h) -and [W]::IsWindowVisible($h) -and -not [W]::IsIconic($h) -and [W]::IsZoomed($h) -eq $zoom
