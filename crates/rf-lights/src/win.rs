@@ -121,6 +121,23 @@ fn at_sign_in(on: bool) {
     }
 }
 
+/// The version of the running copy (its hidden window is named after it; versions up to 0.1.6 named it nothing).
+fn running_version() -> Option<String> {
+    let mut name = [0u16; 32];
+    // SAFETY: plain window calls; the buffer's length is passed with it
+    let len = unsafe { GetWindowTextW(FindWindowW(CONTROL, None).ok()?, &mut name) };
+    Some(String::from_utf16_lossy(&name[..len.max(0) as usize]))
+}
+
+/// Waits up to three seconds for the running copy to be gone.
+fn gone() -> bool {
+    (0..30).any(|_| {
+        std::thread::sleep(Duration::from_millis(100));
+        // SAFETY: a look-up by class name
+        unsafe { FindWindowW(CONTROL, None) }.is_err()
+    })
+}
+
 /// Asks a running copy to end. False when there is none.
 fn stop_running() -> bool {
     // SAFETY: plain window calls; a window that went meanwhile makes them fail harmlessly
@@ -144,18 +161,28 @@ pub fn run() {
         let _one = CreateMutexW(None, false, w!("Local\\RustyfilesTrafficLights"));
         if GetLastError() == ERROR_ALREADY_EXISTS {
             // (at sign-in a second copy just leaves; opened by hand, it is the off switch)
-            if !has("--start") && stop_running() {
-                at_sign_in(false);
-                say("Traffic Lights are off. Open the add-on again to turn them on.");
+            if has("--start") {
+                return;
             }
-            return;
+            if running_version().as_deref() == Some(env!("CARGO_PKG_VERSION")) {
+                if stop_running() {
+                    at_sign_in(false);
+                    say("Traffic Lights are off. Open the add-on again to turn them on.");
+                }
+                return;
+            }
+            // (a copy from before an update still runs: this one takes its place)
+            if !(stop_running() && gone()) {
+                return;
+            }
         }
         let Ok(module) = GetModuleHandleW(None) else { return };
         for (name, procedure) in [(CONTROL, control_proc as unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT), (LIGHTS, light_proc)] {
             let class = WNDCLASSEXW { cbSize: size_of::<WNDCLASSEXW>() as u32, lpfnWndProc: Some(procedure), hInstance: module.into(), lpszClassName: name, hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(), ..Default::default() };
             RegisterClassExW(&class);
         }
-        let Ok(control) = CreateWindowExW(WS_EX_TOOLWINDOW, CONTROL, w!(""), WS_POPUP, 0, 0, 0, 0, None, None, Some(module.into()), None) else { return };
+        let version = wide(env!("CARGO_PKG_VERSION"));
+        let Ok(control) = CreateWindowExW(WS_EX_TOOLWINDOW, CONTROL, PCWSTR(version.as_ptr()), WS_POPUP, 0, 0, 0, 0, None, None, Some(module.into()), None) else { return };
         SetTimer(Some(control), 1, EVERY_MS, None);
         for (first, last) in [
             (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND),
@@ -286,6 +313,15 @@ fn hit(h: HWND, x: i32, y: i32) -> Option<u32> {
     // SAFETY: a message with no pointers, given up after 30 ms
     let sent = unsafe { SendMessageTimeoutW(h, WM_NCHITTEST, WPARAM(0), at, SMTO_ABORTIFHUNG | SMTO_BLOCK, 30, Some(&mut answer)) };
     (sent.0 != 0).then_some(answer as u32)
+}
+
+/// Whether Windows keeps this program's messages from the window: one run as administrator takes none, so a circle laid over
+/// it would do nothing, and would hide the button that does.
+fn refuses_us(h: HWND, frame: RECT) -> bool {
+    // SAFETY: the thread's own error slot
+    unsafe { SetLastError(ERROR_SUCCESS) };
+    // SAFETY: a plain read of that slot
+    hit(h, frame.left, frame.top).is_none() && unsafe { GetLastError() } == ERROR_ACCESS_DENIED
 }
 
 fn kind_of(hit: u32) -> Option<Kind> {
@@ -624,10 +660,16 @@ fn follow(h: HWND) {
             return;
         }
         // (the window's own rectangle is the fresh one while it moves; a changed size changes the borders too)
-        let frame = if (window.right - window.left, window.bottom - window.top) == l.window {
+        let own = (window.right - window.left, window.bottom - window.top);
+        let frame = if own == l.window {
             RECT { left: window.left + l.insets.left, top: window.top + l.insets.top, right: window.right - l.insets.right, bottom: window.bottom - l.insets.bottom }
         } else {
             let Some(frame) = frame_of(h) else { return };
+            let insets = RECT { left: frame.left - window.left, top: frame.top - window.top, right: window.right - frame.right, bottom: window.bottom - frame.bottom };
+            // (kept for the next step of the move, unless the two were read on either side of it)
+            if [insets.left, insets.top, insets.right, insets.bottom].iter().all(|v| (0..=16 * dpi / 96).contains(v)) {
+                (l.window, l.insets) = (own, insets);
+            }
             frame
         };
         resize(l, (frame.right - frame.left, frame.bottom - frame.top));
@@ -703,7 +745,7 @@ fn look() {
             let key = h.0 as isize;
             if may_ask > 0 && all.get(&key).is_none_or(|l| l.asked_size != size || l.asked.elapsed() >= ASK_AGAIN) {
                 may_ask -= 1;
-                let buttons = if is_rustyfiles(h) {
+                let buttons = if is_rustyfiles(h) || refuses_us(h, frame) {
                     Vec::new()
                 } else {
                     // (where Windows draws the title bar, its word comes first: the window's own answers there are narrower than
@@ -718,7 +760,11 @@ fn look() {
                     buttons
                 };
                 if let Some(l) = all.get_mut(&key) {
-                    (l.buttons, l.asked, l.asked_size, l.size) = (buttons, Instant::now(), size, size);
+                    // (a program too busy to answer for a moment keeps its circles)
+                    if !(buttons.is_empty() && l.asked_size == size && hit(h, frame.left, frame.top).is_none()) {
+                        l.buttons = buttons;
+                    }
+                    (l.asked, l.asked_size, l.size) = (Instant::now(), size, size);
                 } else {
                     let Some(overlay) = new_overlay() else { continue };
                     // SAFETY: a read of the system's window colour, for a title bar that has not been seen yet

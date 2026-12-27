@@ -197,6 +197,7 @@ function Try-Program($name, $process, $side) {
   $d = Dots $h
   if (-not $d.green) { Check "$name circles follow the window after resizing" $false; return }
   Check "$name circles follow the window after resizing" $true
+  if ($process -ne 'rustyfiles') { Check "$name no line or box on the resized window" ((Seam "$name resized" $h) -eq 0) }
   Click $d.green[0] $d.green[1]
   Check "$name green puts it back" ([W]::IsZoomed($h) -eq $zoom)
   Start-Sleep 2; Front $h
@@ -208,6 +209,15 @@ function Try-Program($name, $process, $side) {
   $d = Dots $h
   if (-not $d.red) { Check "$name circles come back after minimising" $false; return }
   Check "$name circles come back after minimising" $true
+  if ($process -eq 'chrome') {
+    [System.Windows.Forms.SendKeys]::SendWait('{F11}'); Start-Sleep 3
+    Check "$name nothing is laid over it in full screen" ((Cover $h) -eq [IntPtr]::Zero)
+    [System.Windows.Forms.SendKeys]::SendWait('{F11}'); Start-Sleep 3
+    Front $h
+    $d = Dots $h
+    if (-not $d.red) { Check "$name circles come back after full screen" $false; return }
+    Check "$name circles come back after full screen" $true
+  }
   Click $d.red[0] $d.red[1]
   Start-Sleep 2
   Check "$name red closes" (-not [W]::IsWindow($h) -or -not [W]::IsWindowVisible($h))
@@ -259,18 +269,63 @@ Drag 'INFO-ONLY version 0.1.5 notepad' $h
 $script:failed = $counted
 Stop-Process -Name notepad -Force -ErrorAction SilentlyContinue
 Stop-Process -Id $old.Id -Force -ErrorAction SilentlyContinue; Start-Sleep 2
-$lights = Start-Process (Join-Path $dir 'trafficlights.exe') -ArgumentList '--start' -PassThru
-Start-Sleep 3
 
-Check 'the add-on is still running' (-not $lights.HasExited)
+# A program run as administrator takes no messages from an ordinary one, so its buttons must be left alone. This script runs as
+# administrator; a copy of the add-on labelled "medium" runs as an ordinary program does.
+$plain = Join-Path $env:TEMP 'plain'; New-Item -ItemType Directory -Force $plain | Out-Null
+Copy-Item $Addon (Join-Path $plain 'trafficlights.exe')
+foreach ($exe in (Join-Path $plain 'trafficlights.exe'), (Join-Path $before 'trafficlights.exe')) { & icacls $exe /setintegritylevel Medium | Out-Null }
+Start-Process notepad; Start-Sleep 8; $h = MainWindow 'notepad'
+$run = Start-Process (Join-Path $before 'trafficlights.exe') -ArgumentList '--start' -PassThru
+Start-Sleep 5; Front $h
+$d = Dots $h
+if ($d.red) {
+  Click $d.red[0] $d.red[1]
+  Write-Host "INFO version 0.1.5 laid circles over an administrator's window; its red one closed it: $(-not [W]::IsWindow($h))"
+} else { Write-Host "INFO version 0.1.5 laid no circles over an administrator's window" }
+Stop-Process -Id $run.Id -Force; Start-Sleep 2
+if (-not [W]::IsWindow($h)) { Start-Process notepad; Start-Sleep 8; $h = MainWindow 'notepad' }
+$run = Start-Process (Join-Path $plain 'trafficlights.exe') -ArgumentList '--start' -PassThru
+Start-Sleep 5; Front $h
+$d = Dots $h
+Check "an administrator's window keeps its own buttons" (((Cover $h) -eq [IntPtr]::Zero) -and -not $d.red -and -not $run.HasExited)
+Stop-Process -Id $run.Id -Force; Start-Sleep 2
+
+# an updated copy opened while the old one still runs takes its place
+$run = Start-Process (Join-Path $before 'trafficlights.exe') -ArgumentList '--start' -PassThru
+Start-Sleep 4
+$lights = Start-Process (Join-Path $dir 'trafficlights.exe') -PassThru
+Start-Sleep 6
+Check 'opening the new version ends the old one' $run.HasExited
+Check 'and the new one is running' (-not $lights.HasExited)
+Front $h
+$d = Dots $h
+Check 'with the new order showing' ($d.red -and $d.green -and $d.yellow -and $d.yellow[0] -lt $d.green[0])
+Stop-Process -Name notepad -Force -ErrorAction SilentlyContinue
+
 if (-not $lights.HasExited) {
-  $before = (Get-Process -Id $lights.Id).HandleCount
+  $p = Get-Process -Id $lights.Id; $seconds = $p.CPU; $handles = $p.HandleCount
   Start-Sleep 20
   $p = Get-Process -Id $lights.Id
-  Write-Host "INFO memory $([int]($p.WorkingSet64 / 1MB)) MB, handles $before then $($p.HandleCount), processor seconds $([Math]::Round($p.CPU, 1))"
-  Start-Process (Join-Path $dir 'trafficlights.exe') -ArgumentList '--uninstall' -Wait
-  Start-Sleep 3
-  Check 'uninstall stops it' $lights.HasExited
+  Write-Host "INFO memory $([int]($p.WorkingSet64 / 1MB)) MB, handles $handles then $($p.HandleCount), processor seconds in 20 quiet seconds: $([Math]::Round($p.CPU - $seconds, 2))"
 }
+
+# rustyfiles draws the circles while the add-on runs, and its ordinary buttons again once it is off
+$env:RUSTYFILES_CONFIG_DIR = Join-Path $env:TEMP 'rustyfiles-english'
+Start-Process (Resolve-Path $App) -ArgumentList 'C:\Windows'
+Start-Sleep 20
+$h = MainWindow 'rustyfiles'; Front $h
+$d = Dots $h
+Check 'rustyfiles has the circles while the add-on runs' ($d.red -and $d.green -and $d.yellow)
+Start-Process (Join-Path $dir 'trafficlights.exe') -ArgumentList '--uninstall' -Wait
+Start-Sleep 3
+Check 'uninstall stops it' $lights.HasExited
+[void][W]::ShowWindow($h, 6); Start-Sleep 2
+Front $h
+$d = Dots $h
+Check 'rustyfiles has its ordinary buttons again once the add-on is off' (-not $d.red -and -not $d.green -and -not $d.yellow)
+Picture 'rustyfiles-after'
+Stop-Process -Name rustyfiles -Force -ErrorAction SilentlyContinue
+
 Write-Host "RESULT $($script:failed) failed"
 if ($script:failed) { exit 1 }
