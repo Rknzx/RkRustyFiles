@@ -845,7 +845,7 @@
     {
       "id": "trafficlights",
       "name": "Traffic Lights",
-      "version": "0.2.1",
+      "version": "0.2.3",
       "license": "MIT",
       "by": "community",
       "author": "Rknzx",
@@ -858,9 +858,9 @@
       "usage": "Open shows its window: turn it on or off, choose the colour of each button, and pick a dark or light window.",
       "files": {
         "x64": {
-          "url": "https://github.com/Rknzx/RkRustyFiles/releases/download/addon-trafficlights-v0.2.1/trafficlights-0.2.1-x64.zip",
-          "sha256": "04873addd8c2969c5b4bc473d0a292cdad45c86497dd5cb2c6ec3213a11d8314",
-          "size": 209220
+          "url": "https://github.com/Rknzx/RkRustyFiles/releases/download/addon-trafficlights-v0.2.3/trafficlights-0.2.3-x64.zip",
+          "sha256": "f9b8479db55226697928f4fadf328ca7d5bd9f9837835419a0b300ec3181985c",
+          "size": 209719
         }
       }
     }
