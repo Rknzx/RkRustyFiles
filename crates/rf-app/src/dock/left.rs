@@ -764,6 +764,12 @@ impl LeftIsland {
     }
 }
 
+/// How far the search field stands above the foot of the shared island's icons (dock units), so that its middle is on theirs. Less than
+/// zero when the icons are lower than the field, as in a thin dock: held at zero, the field stood on their foot and stuck out above.
+fn field_lift(icon: f32) -> f32 {
+    (icon - plan::SEARCH_H) * 0.5
+}
+
 /// The width (logical px) to tell the host, if any: the content's width when it differs from the one told last.
 fn width_to_report(reported: f32, wanted: f32) -> Option<f32> {
     ((wanted - reported).abs() > 0.5).then_some(wanted)
@@ -1072,7 +1078,7 @@ impl Render for LeftIsland {
 
         let search_btn_size = search_btn_base * search_mag;
         let search_k = if button { k * (search_btn_size / plan::SEARCH_BUTTON) } else { k };
-        let field_align = if merged && !button && !vertical { ((logo_base - plan::SEARCH_H) * 0.5).max(0.0) } else { 0.0 };
+        let field_align = if merged && !button && !vertical { field_lift(logo_base) } else { 0.0 };
         let search = shown.is_some().then(|| h_flex()
             .id("dock-search")
             .flex_shrink_0()
@@ -1082,7 +1088,7 @@ impl Render for LeftIsland {
             .when(button && !show_logo && non_compact_pad > 0.0 && vertical, |d| d.mt(px(non_compact_pad * k)))
             .when(button && non_compact_pad > 0.0 && !vertical, |d| d.mr(px(non_compact_pad * k)))
             .when(button && non_compact_pad > 0.0 && vertical, |d| d.mb(px(non_compact_pad * k)))
-            .when(field_align > 0.0, |d| if edge == DockEdge::Top { d.mt(px(field_align * k)) } else { d.mb(px(field_align * k)) })
+            .when(field_align != 0.0, |d| if edge == DockEdge::Top { d.mt(px(field_align * k)) } else { d.mb(px(field_align * k)) })
             .w(px(if button { search_btn_size } else { plan::SEARCH_W } * k))
             .h(px(if button { search_btn_size } else { plan::SEARCH_H } * k))
             .when(!button, |d| d.px(px(plan::FIELD_PAD_X * k)).gap(px(plan::FIELD_GAP * k)))
@@ -1182,7 +1188,9 @@ impl Render for LeftIsland {
         // its window, a right click opens its menu, as on the middle island; a running one has the middle island's mark under it.
         // One in the hand is dimmed, with a line where it would go among the others.
         let dragged = self.carry.as_ref().filter(|c| c.moving).map(|c| (c.index, c.target));
-        let accent: Hsla = rgb(cx.try_global::<super::look::Env>().map_or(0x0078D4, |e| e.accent)).into();
+        let accent_rgb = cx.try_global::<super::look::Env>().map_or(0x0078D4, |e| e.accent);
+        let accent: Hsla = rgb(accent_rgb).into();
+        let active_accent = cx.try_global::<crate::settings::Settings>().is_some_and(|s| s.dock_active_accent);
         let launchers = (self.pins_n > 0)
             .then(|| super::host::middle_island_on(self.mon, cx).map(|m| m.read(cx).left_pins(24.0 * k * scale_factor)))
             .flatten()
@@ -1201,7 +1209,7 @@ impl Render for LeftIsland {
                     let mon = self.mon;
                     let (running, in_front) = (app.running(), app.active);
                     let (dw, dh) = super::look::running_dot_size(in_front);
-                    let dot = pal.running_dot(in_front).hsla();
+                    let dot = super::look::running_mark_color(pal, in_front, accent_rgb, active_accent).hsla();
                     let pin_mag = mag_at(pins_base + i as f32 * (PIN + PIN_GAP) + PIN / 2.0);
                     let pk = k * pin_mag;
                     let face: AnyElement = match picture {
@@ -1226,7 +1234,9 @@ impl Render for LeftIsland {
                                 d.child(
                                     div()
                                         .absolute()
-                                        .map(|d| super::middle::stand(d, edge, px((PIN * pin_mag - dw) / 2. * k), px(1. * k)))
+                                        // (as far under the 24 px icon as the middle island's marks are under theirs; it touched the
+                                        // icon before)
+                                        .map(|d| super::middle::stand(d, edge, px((PIN * pin_mag - dw) / 2. * k), px(((PIN - 24.) / 2. * pin_mag - super::middle::DOT_DROP) * k)))
                                         .when(!vertical, |d| d.w(px(dw * k)).h(px(dh * k)))
                                         .when(vertical, |d| d.w(px(dh * k)).h(px(dw * k)))
                                         .rounded_full()
@@ -1311,9 +1321,13 @@ impl Render for LeftIsland {
         // where an icon in the hand can go (`drop_hint.rs`: nothing at rest). The box is exactly the glass; the shared row has no
         // glass of its own (the middle island's does, and its hint is the middle island's).
         let hint = if merged { None } else { super::drop_hint::overlay(super::drop_hint::left(cx), pal, None, px(rf_win::dock::layout::radius() * k), true) };
-        (if merged { div().size_full() } else { super::host::island_box(pal, fallback, k).children(snow) })
+        let line = super::host::bar_line_side(cx);
+        (if merged { div().size_full() } else { super::host::island_box(pal, fallback, k, line).children(snow) })
             .relative()
             .children(hint)
+            // (flush on the bar's line the fill is a child of the box, `host::island_box`, and lies over the box's own highlight for
+            // files held over the island, below: the same highlight over that fill)
+            .when(!merged && line.is_some(), |d| d.child(div().absolute().inset_0().drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(drop_fill).rounded(px(rf_win::dock::layout::radius() * k)))))
             // a right click on the glass between and around the controls (or Shift+Right-click anywhere on the island): dock menu
             // (the controls are told from the glass by their boxes, `empty.rs::left_controls`, which mirror the row below: padding,
             // logo, gap, field; change one, change both)
@@ -1426,6 +1440,15 @@ mod tests {
             let last = boxes.last().unwrap();
             assert_eq!(last[0] + last[2] + super::plan::SIDE_PAD, island_width(base, 2), "{search:?}: the last launcher ends one padding before the edge");
             assert_eq!(island_width(base, 0), base, "{search:?}: no launchers, no extra width");
+        }
+    }
+
+    #[test]
+    fn the_shared_islands_search_field_is_centred_on_the_icons_at_every_size() {
+        // full size, as high as the field, thin
+        for icon in [super::plan::MERGED_ICON, super::plan::SEARCH_H, 26.0] {
+            let middle = super::field_lift(icon) + super::plan::SEARCH_H / 2.0;
+            assert!((middle - icon / 2.0).abs() < 1e-4, "{icon}: the field's middle is at {middle}");
         }
     }
 
