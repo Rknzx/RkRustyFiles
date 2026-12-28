@@ -845,7 +845,7 @@
     {
       "id": "trafficlights",
       "name": "Traffic Lights",
-      "version": "0.1.8",
+      "version": "0.2.1",
       "license": "MIT",
       "by": "community",
       "author": "Rknzx",
@@ -853,14 +853,14 @@
       "experimental": true,
       "uninstall": "--uninstall",
       "icon": "https://raw.githubusercontent.com/Rknzx/RkRustyFiles/main/crates/rf-lights/assets/trafficlights-256.png",
-      "summary": "Red, yellow and green window buttons, on every app.",
-      "description": "Draws red, green and yellow circles where every window's close, maximise and minimise buttons are, and only a click on a circle does anything. rustyfiles draws its own. Windows that do not tell where their buttons are, and programs run as administrator, keep their ordinary buttons.",
-      "usage": "Open turns it on, now and at every sign-in. Open again to turn it off.",
+      "summary": "Red, yellow and green window buttons, on every app, or in colours of your choice.",
+      "description": "Draws a circle in place of every window's close, maximise and minimise buttons (red, green and yellow, or colours you choose), and only a click on a circle does anything. rustyfiles draws its own. Windows that do not tell where their buttons are, and programs run as administrator, keep their ordinary buttons.",
+      "usage": "Open shows its window: turn it on or off, choose the colour of each button, and pick a dark or light window.",
       "files": {
         "x64": {
-          "url": "https://github.com/Rknzx/RkRustyFiles/releases/download/addon-trafficlights-v0.1.8/trafficlights-0.1.8-x64.zip",
-          "sha256": "c78788909b93dc709f817162f945d26dcb2e79e81a050fb3b3bd36e9f41baa57",
-          "size": 156631
+          "url": "https://github.com/Rknzx/RkRustyFiles/releases/download/addon-trafficlights-v0.2.1/trafficlights-0.2.1-x64.zip",
+          "sha256": "04873addd8c2969c5b4bc473d0a292cdad45c86497dd5cb2c6ec3213a11d8314",
+          "size": 209220
         }
       }
     }
