@@ -1,5 +1,8 @@
 //! The add-on's window, which Open shows: a switch for the circles, the colour of each one, and dark or light for the window.
 //!
+//! It draws its whole self, top bar and close button too: a window with Windows' own frame gets a thin line around it, which
+//! shows light on black, and Windows 10 has no way to give it another colour.
+//!
 //! It is a program of its own beside the one that draws the circles (`trafficlights.exe --start`). The switch starts and ends that
 //! one; a colour is stored (`colours.rs`) and the running one is told to read it again.
 
@@ -7,13 +10,13 @@ use std::cell::RefCell;
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::*;
-use windows::Win32::Graphics::Dwm::{DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR, DWMWA_COLOR_DEFAULT, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::Dialogs::{CC_ANYCOLOR, CC_FULLOPEN, CC_RGBINIT, CHOOSECOLORW, ChooseColorW};
-use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
+use windows::Win32::UI::HiDpi::{GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
+use windows::Win32::UI::Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{BOOL, PCWSTR, w};
+use windows::core::{PCWSTR, w};
 
 use crate::colours;
 use crate::win::{at_sign_in, running, running_version, stop_running, tell_colours, wide};
@@ -22,16 +25,21 @@ pub const CLASS: PCWSTR = w!("rustyfiles.TrafficLights.Settings");
 
 // Where everything stands, in px at 100 %. `test/ui-test.ps1` clicks at these places.
 const WIDTH: i32 = 420;
-const HEIGHT: i32 = 372;
-const PREVIEW: [i32; 4] = [20, 16, 380, 48];
-const SWITCH: [i32; 4] = [354, 84, 46, 26];
-const ROWS_TOP: i32 = 148;
+const HEIGHT: i32 = 392;
+/// The height of the top bar the window is moved by, and the close button at its right end.
+const BAR: i32 = 32;
+const CLOSE: [i32; 4] = [WIDTH - 46, 0, 46, BAR];
+const PREVIEW: [i32; 4] = [20, 36, 380, 48];
+const SWITCH: [i32; 4] = [354, 104, 46, 26];
+const ROWS_TOP: i32 = 168;
 const ROW_HEIGHT: i32 = 50;
 const SWATCH_LEFT: i32 = 124;
 const SWATCH_STEP: i32 = 31;
 const SWATCH: i32 = 11;
-const RESET: [i32; 4] = [20, 316, 130, 34];
-const DARK_SWITCH: [i32; 4] = [354, 320, 46, 26];
+const RESET: [i32; 4] = [20, 336, 130, 34];
+const DARK_SWITCH: [i32; 4] = [354, 340, 46, 26];
+/// (Windows has no name for it here)
+const WM_MOUSELEAVE: u32 = 0x02a3;
 
 /// The colours offered; the last place of a row opens Windows' colour window for any other.
 const OFFERED: [u32; 8] = [0xff5f57, 0xff9f0a, 0xfebc2e, 0x28c840, 0x32ade6, 0x0a84ff, 0xbf5af2, 0x8e8e93];
@@ -44,6 +52,7 @@ enum Spot {
     Other(usize),
     Reset,
     Dark,
+    Close,
 }
 
 struct Ui {
@@ -74,6 +83,9 @@ fn within(r: [i32; 4], x: i32, y: i32) -> bool {
 
 /// What stands at a point (px at 100 %).
 fn spot_at(x: i32, y: i32) -> Option<Spot> {
+    if within(CLOSE, x, y) {
+        return Some(Spot::Close);
+    }
     if within(SWITCH, x, y) {
         return Some(Spot::Switch);
     }
@@ -130,6 +142,16 @@ impl Canvas<'_> {
         self.round(x as f32 - r, y as f32 - r, 2.0 * r, 2.0 * r, r, rgb);
     }
 
+    /// One pixel of the screen along each side.
+    fn outline(&mut self, rgb: u32) {
+        let (w, h) = (self.width as usize, self.height as usize);
+        for (at, pixel) in self.pixels.iter_mut().enumerate() {
+            if at < w || at >= w * (h - 1) || at % w == 0 || at % w == w - 1 {
+                *pixel = 0xff00_0000 | rgb;
+            }
+        }
+    }
+
     fn switch(&mut self, at: [i32; 4], on: bool, hovered: bool, dark: bool) {
         let [l, t, w, h] = at;
         let track = match (on, hovered) {
@@ -149,10 +171,12 @@ struct Theme {
     line: u32,
     text: u32,
     faint: u32,
+    /// The line around the window; none on black, where any line shows.
+    edge: Option<u32>,
 }
 
-const LIGHT: Theme = Theme { back: 0xffffff, panel: 0xf2f2f4, line: 0xe4e4e8, text: 0x1d1d1f, faint: 0x6e6e73 };
-const DARK: Theme = Theme { back: 0x000000, panel: 0x1c1c1e, line: 0x2c2c2e, text: 0xf5f5f7, faint: 0x98989d };
+const LIGHT: Theme = Theme { back: 0xffffff, panel: 0xf2f2f4, line: 0xe4e4e8, text: 0x1d1d1f, faint: 0x6e6e73, edge: Some(0xc8c8c8) };
+const DARK: Theme = Theme { back: 0x000000, panel: 0x1c1c1e, line: 0x2c2c2e, text: 0xf5f5f7, faint: 0x98989d, edge: None };
 
 fn draw_shapes(c: &mut Canvas, ui: &Ui, theme: &Theme) {
     let hovered = |spot: Spot| ui.hover == Some(spot);
@@ -162,9 +186,20 @@ fn draw_shapes(c: &mut Canvas, ui: &Ui, theme: &Theme) {
     for (i, colour) in ui.colours.iter().enumerate() {
         c.circle(l + w - 22 - i as i32 * 24, t + h / 2, 8, *colour);
     }
+    if let Some(edge) = theme.edge {
+        c.outline(edge);
+    }
+    // the close button: the close circle while the circles are on, as on every other window, else Windows' cross
+    if ui.on {
+        let colour = if hovered(Spot::Close) { colours::darker(ui.colours[0]) } else { ui.colours[0] };
+        c.circle(WIDTH - 18, BAR / 2, 6, colour);
+    } else if hovered(Spot::Close) {
+        let [l, t, w, h] = CLOSE;
+        c.round(l as f32, t as f32, w as f32, h as f32, 0.0, 0xe81123);
+    }
     c.switch(SWITCH, ui.on, hovered(Spot::Switch), ui.dark);
     c.switch(DARK_SWITCH, ui.dark, hovered(Spot::Dark), ui.dark);
-    c.round(20.0, 130.0, (WIDTH - 40) as f32, 1.0, 0.0, theme.line);
+    c.round(20.0, 150.0, (WIDTH - 40) as f32, 1.0, 0.0, theme.line);
     for (row, &current) in ui.colours.iter().enumerate() {
         let chosen = OFFERED.iter().position(|o| *o == current);
         for i in 0..=OFFERED.len() {
@@ -186,7 +221,7 @@ fn draw_shapes(c: &mut Canvas, ui: &Ui, theme: &Theme) {
             }
         }
     }
-    c.round(20.0, 306.0, (WIDTH - 40) as f32, 1.0, 0.0, theme.line);
+    c.round(20.0, 326.0, (WIDTH - 40) as f32, 1.0, 0.0, theme.line);
     let [l, t, w, h] = RESET;
     let fill = if hovered(Spot::Reset) { theme.line } else { theme.panel };
     c.round(l as f32, t as f32, w as f32, h as f32, 8.0, fill);
@@ -199,6 +234,8 @@ fn draw_text(dc: HDC, ui: &Ui, theme: &Theme, scale: f32) {
         unsafe { CreateFontW(-px(size), 0, 0, 0, weight as i32, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, w!("Segoe UI")) }
     };
     let (large, bold, plain, small) = (font(17, FW_SEMIBOLD.0), font(14, FW_SEMIBOLD.0), font(14, FW_NORMAL.0), font(12, FW_NORMAL.0));
+    // SAFETY: as above; the font Windows draws its own title bar buttons with
+    let glyphs = unsafe { CreateFontW(-px(10), 0, 0, 0, FW_NORMAL.0 as i32, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, w!("Segoe MDL2 Assets")) };
     let write = |text: &str, font: HFONT, colour: u32, r: [i32; 4], how: DRAW_TEXT_FORMAT| {
         let mut t: Vec<u16> = text.encode_utf16().collect();
         let mut rect = RECT { left: px(r[0]), top: px(r[1]), right: px(r[0] + r[2]), bottom: px(r[1] + r[3]) };
@@ -211,15 +248,19 @@ fn draw_text(dc: HDC, ui: &Ui, theme: &Theme, scale: f32) {
     };
     // SAFETY: our own memory device context
     unsafe { SetBkMode(dc, TRANSPARENT) };
+    if !ui.on {
+        let colour = if ui.hover == Some(Spot::Close) { 0xffffff } else { theme.text };
+        write("\u{e8bb}", glyphs, colour, CLOSE, DT_CENTER);
+    }
     write("Traffic Lights", large, theme.text, [PREVIEW[0] + 16, PREVIEW[1], 220, PREVIEW[3]], DT_LEFT);
-    write(if ui.on { "On" } else { "Off" }, bold, theme.text, [20, 76, 300, 22], DT_LEFT);
-    write(if ui.on { "On every window, and again when you sign in." } else { "Windows shows its ordinary buttons." }, small, theme.faint, [20, 98, 320, 20], DT_LEFT);
+    write(if ui.on { "On" } else { "Off" }, bold, theme.text, [20, 96, 300, 22], DT_LEFT);
+    write(if ui.on { "On every window, and again when you sign in." } else { "Windows shows its ordinary buttons." }, small, theme.faint, [20, 118, 320, 20], DT_LEFT);
     for (row, name) in NAMES.iter().enumerate() {
         write(name, plain, theme.text, [20, ROWS_TOP + row as i32 * ROW_HEIGHT, 90, ROW_HEIGHT], DT_LEFT);
     }
     write("Reset colours", plain, theme.text, RESET, DT_CENTER);
     write("Dark mode", plain, theme.text, [DARK_SWITCH[0] - 112, RESET[1], 100, RESET[3]], DT_RIGHT);
-    for f in [large, bold, plain, small] {
+    for f in [large, bold, plain, small, glyphs] {
         // SAFETY: made above, no longer selected into anything that is used
         let _ = unsafe { DeleteObject(f.into()) };
     }
@@ -262,22 +303,6 @@ fn paint(h: HWND) {
 fn repaint(h: HWND) {
     // SAFETY: our own window
     let _ = unsafe { InvalidateRect(Some(h), None, false) };
-}
-
-/// The title bar in the same black or white as the window (the colours are Windows 11's to take; before it, only dark or light).
-fn dress(h: HWND, dark: bool) {
-    let back = colorref(if dark { DARK.back } else { LIGHT.back });
-    let on: BOOL = dark.into();
-    // (the thin line Windows draws around a window shows light on black: black too then, and Windows' own on white)
-    let edge = if dark { back } else { COLORREF(DWMWA_COLOR_DEFAULT) };
-    // SAFETY: our own window; each value has the size the call is told
-    unsafe {
-        let _ = DwmSetWindowAttribute(h, DWMWA_USE_IMMERSIVE_DARK_MODE, (&raw const on).cast(), size_of::<BOOL>() as u32);
-        let _ = DwmSetWindowAttribute(h, DWMWA_CAPTION_COLOR, (&raw const back).cast(), size_of::<COLORREF>() as u32);
-        let _ = DwmSetWindowAttribute(h, DWMWA_BORDER_COLOR, (&raw const edge).cast(), size_of::<COLORREF>() as u32);
-        // (a title bar already on screen is drawn again only when told)
-        let _ = SetWindowPos(h, None, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
-    }
 }
 
 /// Starts the program that draws the circles, and waits until it is there.
@@ -343,9 +368,19 @@ fn clicked(h: HWND, spot: Spot) {
             let dark = !UI.with_borrow(|ui| ui.dark);
             UI.with_borrow_mut(|ui| ui.dark = dark);
             colours::set_dark(dark);
-            dress(h, dark);
             repaint(h);
         }
+        Spot::Close => {
+            // SAFETY: our own window
+            let _ = unsafe { DestroyWindow(h) };
+        }
+    }
+}
+
+fn hover(h: HWND, spot: Option<Spot>) {
+    if UI.with_borrow(|ui| ui.hover) != spot {
+        UI.with_borrow_mut(|ui| ui.hover = spot);
+        repaint(h);
     }
 }
 
@@ -362,14 +397,22 @@ unsafe extern "system" fn window_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> 
         match m {
             WM_PAINT => paint(h),
             WM_ERASEBKGND => return LRESULT(1),
+            // the top bar, apart from the close button, is what the window is moved by
+            WM_NCHITTEST => {
+                let mut p = POINT { x: l.0 as i16 as i32, y: (l.0 >> 16) as i16 as i32 };
+                let _ = ScreenToClient(h, &mut p);
+                let dpi = GetDpiForWindow(h).max(96) as i32;
+                let (x, y) = (p.x * 96 / dpi, p.y * 96 / dpi);
+                return LRESULT(if (0..BAR).contains(&y) && !within(CLOSE, x, y) { HTCAPTION } else { HTCLIENT } as isize);
+            }
             WM_MOUSEMOVE => {
                 let (x, y) = point(h, l);
-                let spot = spot_at(x, y);
-                if UI.with_borrow(|ui| ui.hover) != spot {
-                    UI.with_borrow_mut(|ui| ui.hover = spot);
-                    repaint(h);
-                }
+                hover(h, spot_at(x, y));
+                // (asks to be told when the pointer goes)
+                let mut leave = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: h, dwHoverTime: 0 };
+                let _ = TrackMouseEvent(&mut leave);
             }
+            WM_MOUSELEAVE => hover(h, None),
             WM_SETCURSOR if l.0 as u16 as u32 == HTCLIENT => {
                 let over = UI.with_borrow(|ui| ui.hover).is_some();
                 SetCursor(LoadCursorW(None, if over { IDC_HAND } else { IDC_ARROW }).ok());
@@ -423,21 +466,22 @@ pub fn show() {
         let dark = colours::dark();
         UI.with_borrow_mut(|ui| (ui.on, ui.colours, ui.dark) = (running(), colours::load(), dark));
         let Ok(module) = GetModuleHandleW(None) else { return };
-        let class = WNDCLASSEXW { cbSize: size_of::<WNDCLASSEXW>() as u32, lpfnWndProc: Some(window_proc), hInstance: module.into(), lpszClassName: CLASS, ..Default::default() };
+        let class = WNDCLASSEXW { cbSize: size_of::<WNDCLASSEXW>() as u32, style: CS_DROPSHADOW, lpfnWndProc: Some(window_proc), hInstance: module.into(), lpszClassName: CLASS, ..Default::default() };
         RegisterClassExW(&class);
-        let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU;
+        // (no frame of Windows' own; it still has a place on the taskbar, and can be minimised and closed from there)
+        let style = WS_POPUP | WS_SYSMENU | WS_MINIMIZEBOX;
         let title = wide("Traffic Lights");
-        let Ok(window) = CreateWindowExW(WINDOW_EX_STYLE(0), CLASS, PCWSTR(title.as_ptr()), style, CW_USEDEFAULT, CW_USEDEFAULT, WIDTH, HEIGHT, None, None, Some(module.into()), None) else { return };
-        let dpi = GetDpiForWindow(window).max(96) as i32;
-        let mut r = RECT { left: 0, top: 0, right: WIDTH * dpi / 96, bottom: HEIGHT * dpi / 96 };
-        let _ = AdjustWindowRectExForDpi(&mut r, style, false, WINDOW_EX_STYLE(0), dpi as u32);
-        let (wide_, tall) = (r.right - r.left, r.bottom - r.top);
-        // in the middle of the screen it is on
+        let Ok(window) = CreateWindowExW(WINDOW_EX_STYLE(0), CLASS, PCWSTR(title.as_ptr()), style, 0, 0, WIDTH, HEIGHT, None, None, Some(module.into()), None) else { return };
+        // in the middle of the screen the pointer is on, in that screen's scale
+        let mut pointer = POINT::default();
+        let _ = GetCursorPos(&mut pointer);
         let mut monitor = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
-        let _ = GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTOPRIMARY), &mut monitor);
+        let _ = GetMonitorInfoW(MonitorFromPoint(pointer, MONITOR_DEFAULTTOPRIMARY), &mut monitor);
         let work = monitor.rcWork;
+        let _ = SetWindowPos(window, None, work.left, work.top, 0, 0, SWP_NOSIZE | SWP_NOZORDER);
+        let dpi = GetDpiForWindow(window).max(96) as i32;
+        let (wide_, tall) = (WIDTH * dpi / 96, HEIGHT * dpi / 96);
         let _ = SetWindowPos(window, None, (work.left + work.right - wide_) / 2, (work.top + work.bottom - tall) / 2, wide_, tall, SWP_NOZORDER);
-        dress(window, dark);
         SetTimer(Some(window), 1, 500, None);
         let _ = ShowWindow(window, SW_SHOWNORMAL);
         let _ = SetForegroundWindow(window);

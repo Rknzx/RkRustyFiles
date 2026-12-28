@@ -269,6 +269,7 @@ $lights = Start-Process (Join-Path $dir 'trafficlights.exe') -ArgumentList '--st
 [void][W]::SystemParametersInfo(0x25, 1, [IntPtr]::Zero, 2)
 $screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
 Write-Host "INFO screen $($screen.Width)x$($screen.Height)"
+Write-Host "INFO Windows build $([Environment]::OSVersion.Version.Build)"
 
 Start-Process notepad; Start-Sleep 8
 Try-Program 'notepad' 'notepad' 'right'
@@ -318,8 +319,8 @@ function AtSignIn { (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentV
 function OpenAddon { Start-Process (Join-Path $dir 'trafficlights.exe') -ArgumentList '--theme', 'light', '--lang', 'en' -PassThru; Start-Sleep 3 }
 # a place inside the window (px at 100 %) is clicked
 function Press($x, $y) { $p = New-Object W+P; [void][W]::ClientToScreen((Settings), [ref]$p); Click ($p.X + $x) ($p.Y + $y) }
-$switch = @(377, 97); $reset = @(85, 333)
-function Swatch($row, $i) { @((124 + $i * 31), (173 + $row * 50)) }
+$switch = @(377, 117); $reset = @(85, 353)
+function Swatch($row, $i) { @((124 + $i * 31), (193 + $row * 50)) }
 function Pick($row, $i) { $p = Swatch $row $i; Press $p[0] $p[1] }
 # the colour window is looked at, and its OK pressed
 function Answer($box, $name) {
@@ -371,9 +372,10 @@ Check 'Open shows the window' ((Settings) -ne [IntPtr]::Zero -and [W]::IsWindowV
 Check 'and turns nothing on by itself' (-not (Running) -and -not (AtSignIn))
 Shot 'window-off'
 # the window's own background, and its title bar beside the title
-function Back { $p = New-Object W+P; [void][W]::ClientToScreen((Settings), [ref]$p); ColourAt @(($p.X + 8), ($p.Y + 8)) }
+function At($x, $y) { $p = New-Object W+P; [void][W]::ClientToScreen((Settings), [ref]$p); ColourAt @(($p.X + $x), ($p.Y + $y)) }
+function Back { At 8 8 }
 function Bar { $f = Frame (Settings); ColourAt @([int](($f.L + $f.Rt) / 2), ($f.T + 8)) }
-$darkSwitch = @(377, 333)
+$darkSwitch = @(377, 353)
 # the outermost pixel in the middle of each side
 function Edges {
   $f = Frame (Settings); $x = [int](($f.L + $f.Rt) / 2); $y = [int](($f.T + $f.B) / 2)
@@ -385,6 +387,28 @@ function NoLine($when) {
   Check "no light line around the window $when" (@($edges | Where-Object { $_ -ne '000000' }).Count -eq 0)
 }
 NoLine 'when first opened'
+# for comparison, the version with Windows' own frame on this same desktop (shown, not counted)
+[void][W]::PostMessage((Settings), 0x10, [IntPtr]::Zero, [IntPtr]::Zero); Start-Sleep 1
+$framed = Join-Path $env:TEMP 'framed'
+Invoke-WebRequest 'https://github.com/Rknzx/RkRustyFiles/releases/download/addon-trafficlights-v0.2.1/trafficlights-0.2.1-x64.zip' -OutFile "$framed.zip"
+Expand-Archive "$framed.zip" $framed -Force
+$old = Start-Process (Join-Path $framed 'trafficlights.exe') -PassThru; Start-Sleep 3
+Write-Host "INFO INFO-ONLY version 0.2.1 edges (left right top bottom): $(@(Edges) -join ' ')"
+Stop-Process -Id $old.Id -Force; Start-Sleep 1
+$first = OpenAddon
+# moved by its own top bar
+$f = Frame (Settings)
+MoveTo ($f.L + 100) ($f.T + 14); Start-Sleep -Milliseconds 300
+[W]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 200
+for ($i = 1; $i -le 20; $i++) { MoveTo ($f.L + 100 + $i * 6) ($f.T + 14 + $i * 3); Start-Sleep -Milliseconds 20 }
+[W]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 500
+$g = Frame (Settings)
+Write-Host "INFO window moved $($g.L - $f.L), $($g.T - $f.T)"
+Check 'the window is moved by its top bar' (($g.L - $f.L) -gt 90 -and ($g.T - $f.T) -gt 40)
+[void][W]::MoveWindow((Settings), $f.L, $f.T, $f.Rt - $f.L, $f.B - $f.T, $true); Start-Sleep 1
+Press 397 16; Start-Sleep 1
+Check 'its cross closes the window' ((Settings) -eq [IntPtr]::Zero)
+$first = OpenAddon
 Write-Host "INFO as first opened: background $(Back), title bar $(Bar)"
 Check 'the window is black when first opened' ((Back) -eq '000000')
 Check 'and so is its title bar' ((Bar) -eq '000000')
@@ -403,6 +427,11 @@ Check 'the mode is kept' ((Chosen 'Dark') -eq 1)
 Press $switch[0] $switch[1]; Start-Sleep 2
 Check 'the switch turns the circles on' (Running)
 Check 'and on again at sign-in' ((AtSignIn) -like '*--start*')
+Start-Sleep 1
+Check 'nothing is laid over the window, which draws its own close circle' ((Cover (Settings)) -eq [IntPtr]::Zero)
+$circle = At 402 16
+Write-Host "INFO the window's own close circle is $circle"
+Check 'in the close colour' (Near $circle 'ff5f57')
 $r = Dots $rusty
 Check 'rustyfiles shows them without being touched' ($r.red -and $r.green -and $r.yellow)
 

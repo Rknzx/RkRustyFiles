@@ -734,7 +734,7 @@ fn look() {
             let ours = unsafe {
                 let mut name = [0u16; 64];
                 let n = GetClassNameW(h, &mut name).max(0) as usize;
-                [CONTROL, LIGHTS].iter().any(|own| own.as_wide() == &name[..n])
+                [CONTROL, LIGHTS, settings::CLASS].iter().any(|own| own.as_wide() == &name[..n])
             };
             if ours || !may_have_buttons(h) {
                 continue;
