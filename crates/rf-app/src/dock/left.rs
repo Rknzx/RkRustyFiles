@@ -1276,10 +1276,12 @@ impl Render for LeftIsland {
                     && drop_destination(count, from, insert).is_some()
                 {
                     let x = insert as f32 * (PIN + PIN_GAP) - PIN_GAP / 2.0;
+                    // (an absolute part is not mirrored with the row)
+                    let mirrored = super::host::mirrored(cx);
                     row = row.child(
                         div()
                             .absolute()
-                            .when(!vertical, |d| d.left(px(x * k - 1.0)).top(px(4. * k)).w(px(2.)).h(px((PIN - 8.) * k)))
+                            .when(!vertical, |d| super::host::along_row(d, px(x * k - 1.0), mirrored).top(px(4. * k)).w(px(2.)).h(px((PIN - 8.) * k)))
                             .when(vertical, |d| d.top(px(x * k - 1.0)).left(px(4. * k)).h(px(2.)).w(px((PIN - 8.) * k)))
                             .rounded_full()
                             .bg(accent),

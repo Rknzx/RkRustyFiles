@@ -534,8 +534,8 @@ fn source_hit_rect(src: Source, cx: &App) -> Option<Rect> {
     let edge = host::dock_edge(cx).upright();
     let axes = |r| rf_win::dock::layout::edge_axes(r, edge);
     match src {
-        Source::Strip(j) => (j < st.lay.visible.len()).then(|| axes(ts::hit_cell_rect_for(axes(glass), unit, j, st.lay.chevron, ts::chevron_left()))),
-        Source::Chevron => st.lay.chevron.then(|| axes(ts::hit_chevron_rect(axes(glass), unit, st.lay.visible.len()))),
+        Source::Strip(j) => (j < st.lay.visible.len()).then(|| on_screen(axes(ts::hit_cell_rect_for(axes(glass), unit, j, st.lay.chevron, ts::chevron_left())), glass, cx)),
+        Source::Chevron => st.lay.chevron.then(|| on_screen(axes(ts::hit_chevron_rect(axes(glass), unit, st.lay.visible.len())), glass, cx)),
         Source::Overflow(_) => source_rect(src, cx),
     }
 }
@@ -721,7 +721,7 @@ pub fn strip_element(pal: Palette, cx: &App) -> Option<AnyElement> {
             .when(dragging == Some(key), |d| d.opacity(0.35))
             .child(picture_of(st, i, ts::ICON * k, host::monitor_work(cx).map_or(1.0, |(s, _)| s), pal, shadow));
         let [hx, hy, hw, hh] = ts::hit_cell_box_with_chevron(j, st.lay.chevron);
-        let hit = div().id(("tray-hit", j)).absolute().when(!vertical, |d| d.left(px(hx * k)).top(px(hy * k)).w(px(hw * k)).h(px(hh * k))).when(vertical, |d| d.top(px(hx * k)).left(px(hy * k)).h(px(hw * k)).w(px(hh * k))).cursor_pointer();
+        let hit = div().id(("tray-hit", j)).absolute().when(!vertical, |d| host::along_row(d, px(hx * k), mirrored).top(px(hy * k)).w(px(hw * k)).h(px(hh * k))).when(vertical, |d| d.top(px(hx * k)).left(px(hy * k)).h(px(hw * k)).w(px(hh * k))).cursor_pointer();
         row = row.child(cell).child(wire(hit, Source::Strip(j)));
     }
     // where a dragged icon would land
@@ -765,7 +765,7 @@ pub fn strip_element(pal: Palette, cx: &App) -> Option<AnyElement> {
             .when(pressed == Some(Source::Chevron), |d| d.bg(press_bg))
             .child(Icon::new(if host::dock_edge(cx) == rf_win::dock::layout::DockEdge::Top { L::ChevronDown } else { L::ChevronUp }).size(px(14. * k)).text_color(pal.text_secondary().hsla()));
         let [hx, hy, hw, hh] = ts::hit_chevron_box(n);
-        let hit = div().id(("tray-chevron-hit", n)).absolute().when(!vertical, |d| d.left(px(hx * k)).top(px(hy * k)).w(px(hw * k)).h(px(hh * k))).when(vertical, |d| d.top(px(hx * k)).left(px(hy * k)).h(px(hw * k)).w(px(hh * k))).cursor_pointer();
+        let hit = div().id(("tray-chevron-hit", n)).absolute().when(!vertical, |d| host::along_row(d, px(hx * k), mirrored).top(px(hy * k)).w(px(hw * k)).h(px(hh * k))).when(vertical, |d| d.top(px(hx * k)).left(px(hy * k)).h(px(hw * k)).w(px(hh * k))).cursor_pointer();
         row = row.child(chevron).child(wire(hit, Source::Chevron));
     }
     Some(
