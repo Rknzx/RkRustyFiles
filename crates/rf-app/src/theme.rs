@@ -4,7 +4,7 @@
 use gpui::*;
 use rf_ui::FluentBuilder as _;
 use rf_ui::look::{Look, Popup};
-use rf_ui::title_bar::{Labels, Surface, TitleBar};
+use rf_ui::title_bar::{Dots, Labels, Surface, TitleBar};
 use rf_ui::tokens::popup as popup_colours;
 
 #[derive(Clone, Copy)]
@@ -540,21 +540,55 @@ fn caption_labels() -> Labels {
     labels
 }
 
-/// Whether the Traffic Lights add-on is running. It holds this name, and leaves rustyfiles' windows to rustyfiles, which draws
-/// the dots itself: they are part of the window, so they move with it and stand on its own background.
-fn traffic_lights_on() -> bool {
+/// The dots to draw while the Traffic Lights add-on is running; `None` while it is not. It holds this name, and leaves rustyfiles'
+/// windows to rustyfiles, which draws the dots itself: they are part of the window, so they move with it and stand on its own
+/// background. The colours are the ones chosen in the add-on's window (`rf-lights/src/colours.rs` has the same names and defaults).
+fn read_traffic_lights() -> Option<Dots> {
     #[cfg(windows)]
     {
         use windows::Win32::System::Threading::{OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE};
         // SAFETY: a look-up by name; the handle it gives is closed at once
-        unsafe {
+        let on = unsafe {
             OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, windows::core::w!("Local\\RustyfilesTrafficLights"))
                 .map(|h| windows::Win32::Foundation::CloseHandle(h))
                 .is_ok()
-        }
+        };
+        on.then(|| {
+            let key = windows_registry::CURRENT_USER.open(r"Software\rustyfiles\TrafficLights").ok();
+            let colour = |name, plain| key.as_ref().and_then(|k| k.get_u32(name).ok()).map_or(plain, |c| c & 0x00ff_ffff);
+            Dots { close: colour("Close", 0xff5f57), maximize: colour("Maximise", 0x28c840), minimize: colour("Minimise", 0xfebc2e) }
+        })
     }
     #[cfg(not(windows))]
-    false
+    None
+}
+
+thread_local! {
+    /// What was last read, so that drawing a title bar asks Windows nothing.
+    static TRAFFIC_LIGHTS: std::cell::Cell<Option<Option<Dots>>> = const { std::cell::Cell::new(None) };
+}
+
+fn traffic_lights() -> Option<Dots> {
+    TRAFFIC_LIGHTS.get().unwrap_or_else(|| {
+        let now = read_traffic_lights();
+        TRAFFIC_LIGHTS.set(Some(now));
+        now
+    })
+}
+
+/// Looks a few times a second whether the add-on was switched on or off, or given other colours, and draws every window again then.
+pub(crate) fn watch_traffic_lights(cx: &mut App) {
+    cx.spawn(async move |cx| {
+        loop {
+            cx.background_executor().timer(std::time::Duration::from_millis(300)).await;
+            let now = read_traffic_lights();
+            if TRAFFIC_LIGHTS.get() != Some(now) {
+                TRAFFIC_LIGHTS.set(Some(now));
+                cx.update(|cx| cx.refresh_windows());
+            }
+        }
+    })
+    .detach();
 }
 
 impl Palette {
@@ -564,7 +598,7 @@ impl Palette {
             labels: caption_labels(),
             height,
             content: content.into_any_element(),
-            dots: traffic_lights_on(),
+            dots: traffic_lights(),
         }
     }
 

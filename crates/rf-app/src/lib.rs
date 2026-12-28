@@ -2348,6 +2348,7 @@ pub fn main() {
         // updates from GitHub Releases (installed copies only)
         installer::set_update_channel(cx.global::<settings::Settings>().beta_updates);
         installer::spawn_checks(cx, |cx| cx.refresh_windows());
+        theme::watch_traffic_lights(cx);
         // add-on updates: looked for in the background, offered in the status bar (or installed, when the user wants that)
         if !bar_preview {
             addons_page::start_checks(cx);

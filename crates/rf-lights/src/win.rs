@@ -6,13 +6,17 @@ use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::{DWMWA_CAPTION_BUTTON_BOUNDS, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Threading::{CreateMutexW, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW};
+use windows::Win32::System::Threading::{CreateMutexW, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, QueryFullProcessImageNameW, WaitForSingleObject};
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook};
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetProcessDpiAwarenessContext};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, PCWSTR, w};
 
+use crate::{colours, settings};
+
 const CONTROL: PCWSTR = w!("rustyfiles.TrafficLights");
+/// Asks the running copy to read the colours again.
+const COLOURS_CHANGED: u32 = WM_APP + 1;
 const LIGHTS: PCWSTR = w!("rustyfiles.TrafficLight");
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const RUN_NAME: &str = "rustyfiles Traffic Lights";
@@ -59,6 +63,7 @@ struct Picture {
     size: (i32, i32),
     spots: Vec<Spot>,
     back: Vec<u32>,
+    colours: [u32; 3],
     /// The circle under the pointer.
     under: Option<usize>,
 }
@@ -91,13 +96,14 @@ thread_local! {
     /// The window its user is moving or resizing, or 0.
     static MOVING: Cell<isize> = const { Cell::new(0) };
     static FRESH_UNTIL: Cell<Option<Instant>> = const { Cell::new(None) };
+    static COLOURS: Cell<[u32; 3]> = const { Cell::new(colours::DEFAULT) };
 }
 
-fn wide(s: &str) -> Vec<u16> {
+pub fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
 }
 
-fn say(text: &str) {
+pub fn say(text: &str) {
     let t = wide(text);
     // SAFETY: both strings are NUL-terminated and outlive the call
     unsafe { MessageBoxW(None, PCWSTR(t.as_ptr()), w!("Traffic Lights"), MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND) };
@@ -110,7 +116,7 @@ fn own_path() -> Option<std::path::PathBuf> {
     Some(if steady.is_file() { steady } else { me })
 }
 
-fn at_sign_in(on: bool) {
+pub fn at_sign_in(on: bool) {
     let Ok(key) = windows_registry::CURRENT_USER.create(RUN_KEY) else { return };
     if on {
         if let Some(path) = own_path() {
@@ -122,28 +128,43 @@ fn at_sign_in(on: bool) {
 }
 
 /// The version of the running copy (its hidden window is named after it; versions up to 0.1.6 named it nothing).
-fn running_version() -> Option<String> {
+pub fn running_version() -> Option<String> {
     let mut name = [0u16; 32];
     // SAFETY: plain window calls; the buffer's length is passed with it
     let len = unsafe { GetWindowTextW(FindWindowW(CONTROL, None).ok()?, &mut name) };
     Some(String::from_utf16_lossy(&name[..len.max(0) as usize]))
 }
 
-/// Waits up to three seconds for the running copy to be gone.
-fn gone() -> bool {
-    (0..30).any(|_| {
-        std::thread::sleep(Duration::from_millis(100));
-        // SAFETY: a look-up by class name
-        unsafe { FindWindowW(CONTROL, None) }.is_err()
-    })
+/// Whether the program that draws the circles is there.
+pub fn running() -> bool {
+    // SAFETY: a look-up by class name
+    unsafe { FindWindowW(CONTROL, None) }.is_ok()
 }
 
-/// Asks a running copy to end. False when there is none.
-fn stop_running() -> bool {
-    // SAFETY: plain window calls; a window that went meanwhile makes them fail harmlessly
+/// Ends the running copy, and waits (up to three seconds) until its process is gone: it holds the name that says the circles are
+/// on until then, and a new one started meanwhile would leave at once. False when there was none, or it stayed.
+pub fn stop_running() -> bool {
+    // SAFETY: plain window and process calls; a window or process that went meanwhile makes them fail harmlessly
     unsafe {
         let Ok(other) = FindWindowW(CONTROL, None) else { return false };
-        PostMessageW(Some(other), WM_CLOSE, WPARAM(0), LPARAM(0)).is_ok()
+        let mut id = 0;
+        GetWindowThreadProcessId(other, Some(&mut id));
+        let process = OpenProcess(PROCESS_SYNCHRONIZE, false, id);
+        let asked = PostMessageW(Some(other), WM_CLOSE, WPARAM(0), LPARAM(0)).is_ok();
+        let Ok(process) = process else { return false };
+        let ended = asked && WaitForSingleObject(process, 3000) == WAIT_OBJECT_0;
+        let _ = CloseHandle(process);
+        ended
+    }
+}
+
+/// Tells the running copy that the colours changed.
+pub fn tell_colours() {
+    // SAFETY: a message without pointers to a window that may be gone, which fails harmlessly
+    unsafe {
+        if let Ok(other) = FindWindowW(CONTROL, None) {
+            let _ = PostMessageW(Some(other), COLOURS_CHANGED, WPARAM(0), LPARAM(0));
+        }
     }
 }
 
@@ -153,6 +174,19 @@ pub fn run() {
     if has("--uninstall") {
         at_sign_in(false);
         stop_running();
+        // SAFETY: as above
+        unsafe {
+            if let Ok(window) = FindWindowW(settings::CLASS, None) {
+                let _ = PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0));
+            }
+        }
+        colours::forget();
+        return;
+    }
+    // (opened by hand, or by rustyfiles' Open: the window; `--start` draws the circles)
+    if !has("--start") {
+        let theme = args.iter().position(|a| a == "--theme").and_then(|i| args.get(i + 1));
+        settings::show(theme.map(String::as_str));
         return;
     }
     // SAFETY: standard set-up of a hidden control window and its message loop, all on this thread
@@ -160,22 +194,9 @@ pub fn run() {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let _one = CreateMutexW(None, false, w!("Local\\RustyfilesTrafficLights"));
         if GetLastError() == ERROR_ALREADY_EXISTS {
-            // (at sign-in a second copy just leaves; opened by hand, it is the off switch)
-            if has("--start") {
-                return;
-            }
-            if running_version().as_deref() == Some(env!("CARGO_PKG_VERSION")) {
-                if stop_running() {
-                    at_sign_in(false);
-                    say("Traffic Lights are off. Open the add-on again to turn them on.");
-                }
-                return;
-            }
-            // (a copy from before an update still runs: this one takes its place)
-            if !(stop_running() && gone()) {
-                return;
-            }
+            return;
         }
+        COLOURS.set(colours::load());
         let Ok(module) = GetModuleHandleW(None) else { return };
         for (name, procedure) in [(CONTROL, control_proc as unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT), (LIGHTS, light_proc)] {
             let class = WNDCLASSEXW { cbSize: size_of::<WNDCLASSEXW>() as u32, lpfnWndProc: Some(procedure), hInstance: module.into(), lpszClassName: name, hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(), ..Default::default() };
@@ -192,10 +213,6 @@ pub fn run() {
             (EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE),
         ] {
             SetWinEventHook(first, last, None, Some(on_event), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
-        }
-        if !has("--start") {
-            at_sign_in(true);
-            say("Traffic Lights are on, and will start when you sign in. Open the add-on again to turn them off.");
         }
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
@@ -237,6 +254,11 @@ unsafe extern "system" fn control_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) 
     unsafe {
         match m {
             WM_TIMER => {
+                look();
+                LRESULT(0)
+            }
+            COLOURS_CHANGED => {
+                COLOURS.set(colours::load());
                 look();
                 LRESULT(0)
             }
@@ -548,14 +570,11 @@ fn draw(overlay: HWND, area: RECT, picture: &Picture, dpi: i32) {
                         if cover == 0.0 {
                             continue;
                         }
-                        let mut colour: [f32; 3] = match b.kind {
-                            Kind::Close => [255.0, 95.0, 87.0],
-                            Kind::Minimise => [254.0, 188.0, 46.0],
-                            Kind::Maximise => [40.0, 200.0, 64.0],
-                        };
+                        let mut chosen = picture.colours[b.kind as usize];
                         if picture.under == Some(i) {
-                            colour = colour.map(|c| c * 0.78);
+                            chosen = colours::darker(chosen);
                         }
+                        let colour = [(chosen >> 16 & 0xff) as f32, (chosen >> 8 & 0xff) as f32, (chosen & 0xff) as f32];
                         for k in 0..3 {
                             rgb[k] += (colour[k] - rgb[k]) * cover;
                         }
@@ -612,7 +631,7 @@ fn paint(l: &mut Lights, area: RECT, frame: RECT, dpi: i32) {
     let _ = unsafe { GetCursorPos(&mut pointer) };
     l.spots = spots_of(area, frame, &l.buttons, dpi);
     let under = spot_at(&l.spots, pointer.x - area.left, pointer.y - area.top);
-    let picture = Picture { size: (area.right - area.left, area.bottom - area.top), spots: l.spots.clone(), back: l.back.clone(), under };
+    let picture = Picture { size: (area.right - area.left, area.bottom - area.top), spots: l.spots.clone(), back: l.back.clone(), colours: COLOURS.get(), under };
     if l.drawn.as_ref() != Some(&picture) {
         draw(l.overlay, area, &picture, dpi);
         l.drawn = Some(picture);
@@ -716,7 +735,7 @@ fn look() {
             let ours = unsafe {
                 let mut name = [0u16; 64];
                 let n = GetClassNameW(h, &mut name).max(0) as usize;
-                String::from_utf16_lossy(&name[..n]).starts_with("rustyfiles.TrafficLight")
+                [CONTROL, LIGHTS].iter().any(|own| own.as_wide() == &name[..n])
             };
             if ours || !may_have_buttons(h) {
                 continue;

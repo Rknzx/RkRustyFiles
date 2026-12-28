@@ -7,9 +7,14 @@
 //! too. A window that does not say (some draw their buttons as plain content) gets no circles. rustyfiles' own windows are left
 //! alone: rustyfiles draws the circles itself while this runs, so they are part of its window.
 //!
-//! Opening the add-on turns it on (and at sign-in); opening it again turns it off.
+//! Opening the add-on shows its window (`settings.rs`): a switch and the colour of each circle. The circles themselves are drawn by
+//! the same program started with `--start`, which also is what runs at sign-in.
 #![windows_subsystem = "windows"]
 
+#[cfg(windows)]
+mod colours;
+#[cfg(windows)]
+mod settings;
 #[cfg(windows)]
 mod win;
 

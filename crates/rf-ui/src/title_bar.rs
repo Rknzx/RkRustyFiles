@@ -40,25 +40,36 @@ pub enum Surface {
     Overlay,
 }
 
+/// The colours of the Traffic Lights add-on's dots (0x00RRGGBB).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Dots {
+    pub close: u32,
+    pub maximize: u32,
+    pub minimize: u32,
+}
+
 #[derive(IntoElement)]
 pub struct TitleBar {
     pub surface: Surface,
     pub labels: Labels,
     pub height: Pixels,
     pub content: AnyElement,
-    /// The buttons drawn as the Traffic Lights add-on's red, green and yellow dots (it is on).
-    pub dots: bool,
+    /// The buttons drawn as the Traffic Lights add-on's dots, in these colours (it is on).
+    pub dots: Option<Dots>,
 }
 
 /// A window button as one of the Traffic Lights add-on's dots. Only the dot itself answers the pointer; the sizes and colours
 /// are the ones the add-on draws over other programs' windows.
-fn dot(button: WindowButton, labels: Labels, maximized: bool) -> Stateful<Div> {
+fn dot(button: WindowButton, labels: Labels, maximized: bool, colours: Dots) -> Stateful<Div> {
     let (area, _, name) = labels.control(button, maximized);
-    let (fill, under): (u32, u32) = match button {
-        WindowButton::Close => (0xff5f57, 0xc74a44),
-        WindowButton::Maximize => (0x28c840, 0x1f9c32),
-        WindowButton::Minimize => (0xfebc2e, 0xc69324),
+    let fill = match button {
+        WindowButton::Close => colours.close,
+        WindowButton::Maximize => colours.maximize,
+        WindowButton::Minimize => colours.minimize,
     };
+    // (darker under the pointer, as the add-on draws it)
+    let part = |shift: u32| ((fill >> shift & 0xff) * 78 / 100) << shift;
+    let under = part(16) | part(8) | part(0);
     let dot = div().id("dot").size(px(12.)).rounded_full().bg(rgb(fill))
         .hover(move |s| s.bg(rgb(under)))
         .window_control_area(area);
@@ -169,7 +180,10 @@ impl RenderOnce for TitleBar {
         let dots = self.dots;
         let buttons = |group| {
             visible(group, controls).map(move |b| {
-                if dots { dot(b, self.labels, maximized) } else { self.surface.button(b, self.labels, maximized, side) }
+                match dots {
+                    Some(colours) => dot(b, self.labels, maximized, colours),
+                    None => self.surface.button(b, self.labels, maximized, side),
+                }
             })
         };
         // GPUI mirrors the entire row, including the inset and the button order.

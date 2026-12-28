@@ -22,6 +22,12 @@ public static class W {
   [DllImport("user32.dll")] public static extern bool SystemParametersInfo(uint action, uint value, IntPtr data, uint how);
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
   [DllImport("user32.dll")] public static extern void mouse_event(uint f, int x, int y, uint d, UIntPtr e);
+  [StructLayout(LayoutKind.Sequential)] public struct P { public int X, Y; }
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindow(string c, string t);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
+  [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr h, ref P p);
+  [DllImport("user32.dll")] public static extern bool SetDlgItemInt(IntPtr h, int id, uint value, bool signed);
+  [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
   [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr h, int a, out R r, int n);
   public static List<IntPtr> Top() { var all = new List<IntPtr>(); EnumWindows((h, l) => { all.Add(h); return true; }, IntPtr.Zero); return all; }
   public static string Class(IntPtr h) { var s = new StringBuilder(128); GetClassName(h, s, 128); return s.ToString(); }
@@ -301,41 +307,145 @@ $script:failed = $counted
 Stop-Process -Name notepad -Force -ErrorAction SilentlyContinue
 Stop-Process -Id $old.Id -Force -ErrorAction SilentlyContinue; Start-Sleep 2
 
-# an updated copy opened while the old one still runs takes its place
-Start-Process notepad; Start-Sleep 8; $h = MainWindow 'notepad'
-$run = Start-Process (Join-Path $before 'trafficlights.exe') -ArgumentList '--start' -PassThru
-Start-Sleep 4
-$lights = Start-Process (Join-Path $dir 'trafficlights.exe') -PassThru
-Start-Sleep 6
-Check 'opening the new version ends the old one' $run.HasExited
-Check 'and the new one is running' (-not $lights.HasExited)
-Front $h
-$d = Dots $h
-Check 'with the new order showing' ($d.red -and $d.green -and $d.yellow -and $d.yellow[0] -lt $d.green[0])
-Stop-Process -Name notepad -Force -ErrorAction SilentlyContinue
+# ---- the add-on's window, as Open shows it
 
-if (-not $lights.HasExited) {
-  $p = Get-Process -Id $lights.Id; $seconds = $p.CPU; $handles = $p.HandleCount
-  Start-Sleep 20
-  $p = Get-Process -Id $lights.Id
-  Write-Host "INFO memory $([int]($p.WorkingSet64 / 1MB)) MB, handles $handles then $($p.HandleCount), processor seconds in 20 quiet seconds: $([Math]::Round($p.CPU - $seconds, 2))"
+function Window($class) { [W]::FindWindow($class, [NullString]::Value) }
+function Running { (Window 'rustyfiles.TrafficLights') -ne [IntPtr]::Zero }
+function Settings { Window 'rustyfiles.TrafficLights.Settings' }
+function Chosen($name) { (Get-ItemProperty 'HKCU:\Software\rustyfiles\TrafficLights' -ErrorAction SilentlyContinue).$name }
+function AtSignIn { (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -ErrorAction SilentlyContinue).'rustyfiles Traffic Lights' }
+function OpenAddon { Start-Process (Join-Path $dir 'trafficlights.exe') -ArgumentList '--theme', 'light', '--lang', 'en' -PassThru; Start-Sleep 3 }
+# a place inside the window (px at 100 %) is clicked
+function Press($x, $y) { $p = New-Object W+P; [void][W]::ClientToScreen((Settings), [ref]$p); Click ($p.X + $x) ($p.Y + $y) }
+$switch = @(377, 97); $reset = @(85, 333)
+function Swatch($row, $i) { @((124 + $i * 31), (173 + $row * 50)) }
+function Pick($row, $i) { $p = Swatch $row $i; Press $p[0] $p[1] }
+function ColourAt($p) {
+  [void][W]::SetCursorPos(40, 600); Start-Sleep -Milliseconds 500
+  $img = Grab; $c = $img.GetPixel($p[0], $p[1]); $img.Dispose()
+  '{0:x2}{1:x2}{2:x2}' -f $c.R, $c.G, $c.B
+}
+function Shot($name) {
+  [void][W]::SetCursorPos(40, 600); Start-Sleep -Milliseconds 400
+  $r = Frame (Settings); $img = Grab
+  $part = $img.Clone((New-Object System.Drawing.Rectangle $r.L, $r.T, ($r.Rt - $r.L), ($r.B - $r.T)), $img.PixelFormat)
+  $m = New-Object System.IO.MemoryStream
+  $part.Save($m, [System.Drawing.Imaging.ImageFormat]::Png)
+  Write-Host "PICTURE $name $([Convert]::ToBase64String($m.ToArray()))"
+}
+# (rustyfiles' renderer may round a channel by one)
+function Near($got, $want) {
+  -not (0, 2, 4 | Where-Object { [Math]::Abs([Convert]::ToInt32($got.Substring($_, 2), 16) - [Convert]::ToInt32($want.Substring($_, 2), 16)) -gt 3 })
+}
+# both places that draw circles show one colour
+function Both($what, $mine, $theirs, $want) {
+  $a = ColourAt $mine; $b = ColourAt $theirs
+  Write-Host "INFO $what notepad $a, rustyfiles $b, wanted $want"
+  Check "$what in another program" (Near $a $want)
+  Check "$what in rustyfiles" (Near $b $want)
 }
 
-# rustyfiles draws the circles while the add-on runs, and its ordinary buttons again once it is off
+Start-Process (Join-Path $dir 'trafficlights.exe') -ArgumentList '--uninstall' -Wait; Start-Sleep 2
 $env:RUSTYFILES_CONFIG_DIR = Join-Path $env:TEMP 'rustyfiles-english'
 Start-Process (Resolve-Path $App) -ArgumentList 'C:\Windows'
 Start-Sleep 20
-$h = MainWindow 'rustyfiles'; Front $h
-$d = Dots $h
-Check 'rustyfiles has the circles while the add-on runs' ($d.red -and $d.green -and $d.yellow)
+$rusty = MainWindow 'rustyfiles'; Front $rusty
+
+$first = OpenAddon
+Check 'Open shows the window' ((Settings) -ne [IntPtr]::Zero -and [W]::IsWindowVisible((Settings)))
+Check 'and turns nothing on by itself' (-not (Running) -and -not (AtSignIn))
+Shot 'window-off'
+Press $switch[0] $switch[1]; Start-Sleep 2
+Check 'the switch turns the circles on' (Running)
+Check 'and on again at sign-in' ((AtSignIn) -like '*--start*')
+$r = Dots $rusty
+Check 'rustyfiles shows them without being touched' ($r.red -and $r.green -and $r.yellow)
+
+# (beside the window, and clear of the circles of rustyfiles at the right end)
+Start-Process notepad; Start-Sleep 8; $note = MainWindow 'notepad'
+[void][W]::MoveWindow($note, 0, 0, 600, 160, $true); Front $note
+$n = Dots $note
+Check 'another program shows them' ($n.red -and $n.green -and $n.yellow)
+if ($r.red -and $r.green -and $r.yellow -and $n.red -and $n.green -and $n.yellow) {
+  Pick 0 5; Start-Sleep 1
+  Check 'the close colour is kept' ((Chosen 'Close') -eq 0x0a84ff)
+  Both 'a blue close circle' $n.red $r.red '0a84ff'
+  Pick 1 6; Pick 2 7; Start-Sleep 1
+  Both 'a purple size circle' $n.green $r.green 'bf5af2'
+  Both 'a grey hide circle' $n.yellow $r.yellow '8e8e93'
+  Shot 'window-colours'
+  Picture 'colours'
+
+  # any other colour, from Windows' own colour window
+  Pick 1 8; Start-Sleep 2
+  $box = [W]::FindWindow('#32770', 'Color')
+  Check 'the last place opens the colour window' ($box -ne [IntPtr]::Zero)
+  if ($box -ne [IntPtr]::Zero) {
+    [void][W]::SetDlgItemInt($box, 706, 18, $false); [void][W]::SetDlgItemInt($box, 707, 52, $false); [void][W]::SetDlgItemInt($box, 708, 86, $false)
+    Start-Sleep 1
+    [void][W]::PostMessage($box, 0x111, [IntPtr]1, [IntPtr]::Zero); Start-Sleep 2
+    Check 'a colour of one''s own is kept' ((Chosen 'Maximise') -eq 0x123456)
+    Both 'a size circle in a colour of one''s own' $n.green $r.green '123456'
+    Shot 'window-own-colour'
+  }
+  Press $reset[0] $reset[1]; Start-Sleep 1
+  Check 'reset puts the plain colours back' ((Chosen 'Close') -eq 0xff5f57 -and (Chosen 'Maximise') -eq 0x28c840 -and (Chosen 'Minimise') -eq 0xfebc2e)
+  Both 'red again' $n.red $r.red 'ff5f57'
+  Both 'green again' $n.green $r.green '28c840'
+  Pick 0 6; Start-Sleep 1
+}
+
+$again = OpenAddon
+Check 'opening it again shows no second window' (@([W]::Top() | Where-Object { [W]::Class($_) -eq 'rustyfiles.TrafficLights.Settings' }).Count -eq 1)
+# the window has a red circle of its own, or here the colour just chosen: it closes the window, and the circles stay on
+$f = Frame (Settings)
+Click ($f.Rt - 18) ($f.T + 15); Start-Sleep 2
+Check 'its close circle closes the window' ((Settings) -eq [IntPtr]::Zero)
+Check 'and the circles stay on' (Running)
+Stop-Process -Name notepad -Force -ErrorAction SilentlyContinue
+
+# a copy from before an update still draws the circles when the new one is opened: the new one takes its place
+Start-Process (Join-Path $dir 'trafficlights.exe') -ArgumentList '--uninstall' -Wait; Start-Sleep 2
+Start-Process notepad; Start-Sleep 8; $note = MainWindow 'notepad'
+$run = Start-Process (Join-Path $before 'trafficlights.exe') -ArgumentList '--start' -PassThru
+Start-Sleep 4
+$first = OpenAddon; Start-Sleep 3
+Check 'opening the new version ends the old one' $run.HasExited
+$name = New-Object System.Text.StringBuilder 64; [void][W]::GetWindowText((Window 'rustyfiles.TrafficLights'), $name, 64)
+Write-Host "INFO running version $name"
+Check 'and the new one is running' ((Running) -and "$name" -eq '0.2.0')
+[void][W]::PostMessage((Settings), 0x10, [IntPtr]::Zero, [IntPtr]::Zero); Start-Sleep 1
+Front $note
+$d = Dots $note
+Check 'with the new order showing' ($d.red -and $d.green -and $d.yellow -and $d.yellow[0] -lt $d.green[0])
+Stop-Process -Name notepad -Force -ErrorAction SilentlyContinue
+
+if (Running) {
+  $id = 0; [void][W]::GetWindowThreadProcessId((Window 'rustyfiles.TrafficLights'), [ref]$id)
+  $p = Get-Process -Id $id; $seconds = $p.CPU; $handles = $p.HandleCount
+  Start-Sleep 20
+  $p = Get-Process -Id $id
+  Write-Host "INFO memory $([int]($p.WorkingSet64 / 1MB)) MB, handles $handles then $($p.HandleCount), processor seconds in 20 quiet seconds: $([Math]::Round($p.CPU - $seconds, 2))"
+}
+
+# switched off from the window: rustyfiles has its ordinary buttons again; and on once more, straight away
+Front $rusty
+$first = OpenAddon
+Shot 'window-on-again'
+Press $switch[0] $switch[1]; Start-Sleep 2
+Check 'the switch turns the circles off' (-not (Running))
+Check 'and no longer at sign-in' (-not (AtSignIn))
+$d = Dots $rusty
+Check 'rustyfiles has its ordinary buttons again, without being touched' (-not $d.red -and -not $d.green -and -not $d.yellow)
+Picture 'rustyfiles-after'
+Press $switch[0] $switch[1]; Press $switch[0] $switch[1]; Press $switch[0] $switch[1]; Start-Sleep 2
+Check 'switched on, off and on in a row, they are on' (Running)
+
 Start-Process (Join-Path $dir 'trafficlights.exe') -ArgumentList '--uninstall' -Wait
 Start-Sleep 3
-Check 'uninstall stops it' $lights.HasExited
-[void][W]::ShowWindow($h, 6); Start-Sleep 2
-Front $h
-$d = Dots $h
-Check 'rustyfiles has its ordinary buttons again once the add-on is off' (-not $d.red -and -not $d.green -and -not $d.yellow)
-Picture 'rustyfiles-after'
+Check 'uninstall stops it' (-not (Running))
+Check 'and closes its window' ((Settings) -eq [IntPtr]::Zero)
+Check 'and leaves nothing behind' (-not (AtSignIn) -and -not (Test-Path 'HKCU:\Software\rustyfiles\TrafficLights'))
 Stop-Process -Name rustyfiles -Force -ErrorAction SilentlyContinue
 
 Write-Host "RESULT $($script:failed) failed"
