@@ -185,8 +185,7 @@ pub fn run() {
     }
     // (opened by hand, or by rustyfiles' Open: the window; `--start` draws the circles)
     if !has("--start") {
-        let theme = args.iter().position(|a| a == "--theme").and_then(|i| args.get(i + 1));
-        settings::show(theme.map(String::as_str));
+        settings::show();
         return;
     }
     // SAFETY: standard set-up of a hidden control window and its message loop, all on this thread

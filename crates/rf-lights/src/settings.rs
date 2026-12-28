@@ -1,4 +1,4 @@
-//! The add-on's window, which Open shows: a switch for the circles and the colour of each one.
+//! The add-on's window, which Open shows: a switch for the circles, the colour of each one, and dark or light for the window.
 //!
 //! It is a program of its own beside the one that draws the circles (`trafficlights.exe --start`). The switch starts and ends that
 //! one; a colour is stored (`colours.rs`) and the running one is told to read it again.
@@ -7,7 +7,7 @@ use std::cell::RefCell;
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::*;
-use windows::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
+use windows::Win32::Graphics::Dwm::{DWMWA_CAPTION_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::Dialogs::{CC_ANYCOLOR, CC_FULLOPEN, CC_RGBINIT, CHOOSECOLORW, ChooseColorW};
@@ -31,6 +31,7 @@ const SWATCH_LEFT: i32 = 124;
 const SWATCH_STEP: i32 = 31;
 const SWATCH: i32 = 11;
 const RESET: [i32; 4] = [20, 316, 130, 34];
+const DARK_SWITCH: [i32; 4] = [354, 320, 46, 26];
 
 /// The colours offered; the last place of a row opens Windows' colour window for any other.
 const OFFERED: [u32; 8] = [0xff5f57, 0xff9f0a, 0xfebc2e, 0x28c840, 0x32ade6, 0x0a84ff, 0xbf5af2, 0x8e8e93];
@@ -42,6 +43,7 @@ enum Spot {
     Offered(usize, usize),
     Other(usize),
     Reset,
+    Dark,
 }
 
 struct Ui {
@@ -77,6 +79,9 @@ fn spot_at(x: i32, y: i32) -> Option<Spot> {
     }
     if within(RESET, x, y) {
         return Some(Spot::Reset);
+    }
+    if within(DARK_SWITCH, x, y) {
+        return Some(Spot::Dark);
     }
     for row in 0..3 {
         for i in 0..=OFFERED.len() {
@@ -124,6 +129,18 @@ impl Canvas<'_> {
         let r = radius as f32;
         self.round(x as f32 - r, y as f32 - r, 2.0 * r, 2.0 * r, r, rgb);
     }
+
+    fn switch(&mut self, at: [i32; 4], on: bool, hovered: bool, dark: bool) {
+        let [l, t, w, h] = at;
+        let track = match (on, hovered) {
+            (true, false) => 0x34c759,
+            (true, true) => 0x2fb350,
+            (false, false) => if dark { 0x48484a } else { 0xd1d1d6 },
+            (false, true) => if dark { 0x545456 } else { 0xc4c4ca },
+        };
+        self.round(l as f32, t as f32, w as f32, h as f32, h as f32 / 2.0, track);
+        self.circle(if on { l + w - h / 2 } else { l + h / 2 }, t + h / 2, h / 2 - 3, 0xffffff);
+    }
 }
 
 struct Theme {
@@ -135,7 +152,7 @@ struct Theme {
 }
 
 const LIGHT: Theme = Theme { back: 0xffffff, panel: 0xf2f2f4, line: 0xe4e4e8, text: 0x1d1d1f, faint: 0x6e6e73 };
-const DARK: Theme = Theme { back: 0x1e1e20, panel: 0x2c2c2e, line: 0x3a3a3c, text: 0xf5f5f7, faint: 0x98989d };
+const DARK: Theme = Theme { back: 0x000000, panel: 0x1c1c1e, line: 0x2c2c2e, text: 0xf5f5f7, faint: 0x98989d };
 
 fn draw_shapes(c: &mut Canvas, ui: &Ui, theme: &Theme) {
     let hovered = |spot: Spot| ui.hover == Some(spot);
@@ -145,15 +162,8 @@ fn draw_shapes(c: &mut Canvas, ui: &Ui, theme: &Theme) {
     for (i, colour) in ui.colours.iter().enumerate() {
         c.circle(l + w - 22 - i as i32 * 24, t + h / 2, 8, *colour);
     }
-    let [l, t, w, h] = SWITCH;
-    let track = match (ui.on, hovered(Spot::Switch)) {
-        (true, false) => 0x34c759,
-        (true, true) => 0x2fb350,
-        (false, false) => if ui.dark { 0x48484a } else { 0xd1d1d6 },
-        (false, true) => if ui.dark { 0x545456 } else { 0xc4c4ca },
-    };
-    c.round(l as f32, t as f32, w as f32, h as f32, h as f32 / 2.0, track);
-    c.circle(if ui.on { l + w - h / 2 } else { l + h / 2 }, t + h / 2, h / 2 - 3, 0xffffff);
+    c.switch(SWITCH, ui.on, hovered(Spot::Switch), ui.dark);
+    c.switch(DARK_SWITCH, ui.dark, hovered(Spot::Dark), ui.dark);
     c.round(20.0, 130.0, (WIDTH - 40) as f32, 1.0, 0.0, theme.line);
     for (row, &current) in ui.colours.iter().enumerate() {
         let chosen = OFFERED.iter().position(|o| *o == current);
@@ -208,6 +218,7 @@ fn draw_text(dc: HDC, ui: &Ui, theme: &Theme, scale: f32) {
         write(name, plain, theme.text, [20, ROWS_TOP + row as i32 * ROW_HEIGHT, 90, ROW_HEIGHT], DT_LEFT);
     }
     write("Reset colours", plain, theme.text, RESET, DT_CENTER);
+    write("Dark mode", plain, theme.text, [DARK_SWITCH[0] - 112, RESET[1], 100, RESET[3]], DT_RIGHT);
     for f in [large, bold, plain, small] {
         // SAFETY: made above, no longer selected into anything that is used
         let _ = unsafe { DeleteObject(f.into()) };
@@ -251,6 +262,19 @@ fn paint(h: HWND) {
 fn repaint(h: HWND) {
     // SAFETY: our own window
     let _ = unsafe { InvalidateRect(Some(h), None, false) };
+}
+
+/// The title bar in the same black or white as the window (the colour is Windows 11's to take; before it, only dark or light).
+fn dress(h: HWND, dark: bool) {
+    let back = colorref(if dark { DARK.back } else { LIGHT.back });
+    let on: BOOL = dark.into();
+    // SAFETY: our own window; each value has the size the call is told
+    unsafe {
+        let _ = DwmSetWindowAttribute(h, DWMWA_USE_IMMERSIVE_DARK_MODE, (&raw const on).cast(), size_of::<BOOL>() as u32);
+        let _ = DwmSetWindowAttribute(h, DWMWA_CAPTION_COLOR, (&raw const back).cast(), size_of::<COLORREF>() as u32);
+        // (a title bar already on screen is drawn again only when told)
+        let _ = SetWindowPos(h, None, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    }
 }
 
 /// Starts the program that draws the circles, and waits until it is there.
@@ -312,6 +336,13 @@ fn clicked(h: HWND, spot: Spot) {
             }
         }
         Spot::Reset => set_colours(h, colours::DEFAULT),
+        Spot::Dark => {
+            let dark = !UI.with_borrow(|ui| ui.dark);
+            UI.with_borrow_mut(|ui| ui.dark = dark);
+            colours::set_dark(dark);
+            dress(h, dark);
+            repaint(h);
+        }
     }
 }
 
@@ -371,20 +402,8 @@ unsafe extern "system" fn window_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> 
     LRESULT(0)
 }
 
-/// Whether the window is to be dark: as rustyfiles said when it opened this program, else as Windows is set.
-fn dark(theme: Option<&str>) -> bool {
-    match theme {
-        Some("dark" | "black") => true,
-        Some("light") => false,
-        _ => windows_registry::CURRENT_USER
-            .open(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize")
-            .and_then(|k| k.get_u32("AppsUseLightTheme"))
-            .is_ok_and(|v| v == 0),
-    }
-}
-
 /// Shows the window and serves it until it is closed. Opened while it is already there, that one comes forward.
-pub fn show(theme: Option<&str>) {
+pub fn show() {
     // SAFETY: standard set-up of one window and its message loop, all on this thread
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -398,7 +417,7 @@ pub fn show(theme: Option<&str>) {
             at_sign_in(true);
             start();
         }
-        let dark = dark(theme);
+        let dark = colours::dark();
         UI.with_borrow_mut(|ui| (ui.on, ui.colours, ui.dark) = (running(), colours::load(), dark));
         let Ok(module) = GetModuleHandleW(None) else { return };
         let class = WNDCLASSEXW { cbSize: size_of::<WNDCLASSEXW>() as u32, lpfnWndProc: Some(window_proc), hInstance: module.into(), lpszClassName: CLASS, ..Default::default() };
@@ -415,8 +434,7 @@ pub fn show(theme: Option<&str>) {
         let _ = GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTOPRIMARY), &mut monitor);
         let work = monitor.rcWork;
         let _ = SetWindowPos(window, None, (work.left + work.right - wide_) / 2, (work.top + work.bottom - tall) / 2, wide_, tall, SWP_NOZORDER);
-        let on: BOOL = dark.into();
-        let _ = DwmSetWindowAttribute(window, DWMWA_USE_IMMERSIVE_DARK_MODE, (&raw const on).cast(), size_of::<BOOL>() as u32);
+        dress(window, dark);
         SetTimer(Some(window), 1, 500, None);
         let _ = ShowWindow(window, SW_SHOWNORMAL);
         let _ = SetForegroundWindow(window);

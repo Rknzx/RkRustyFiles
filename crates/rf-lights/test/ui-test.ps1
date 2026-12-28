@@ -370,6 +370,24 @@ $first = OpenAddon
 Check 'Open shows the window' ((Settings) -ne [IntPtr]::Zero -and [W]::IsWindowVisible((Settings)))
 Check 'and turns nothing on by itself' (-not (Running) -and -not (AtSignIn))
 Shot 'window-off'
+# the window's own background, and its title bar beside the title
+function Back { $p = New-Object W+P; [void][W]::ClientToScreen((Settings), [ref]$p); ColourAt @(($p.X + 8), ($p.Y + 8)) }
+function Bar { $f = Frame (Settings); ColourAt @([int](($f.L + $f.Rt) / 2), ($f.T + 8)) }
+$darkSwitch = @(377, 333)
+Write-Host "INFO as first opened: background $(Back), title bar $(Bar)"
+Check 'the window is black when first opened' ((Back) -eq '000000')
+Check 'and so is its title bar' ((Bar) -eq '000000')
+Press $darkSwitch[0] $darkSwitch[1]; Start-Sleep 1
+Write-Host "INFO switched to light: background $(Back), title bar $(Bar)"
+Check 'the dark mode switch turns it white' ((Back) -eq 'ffffff')
+Check 'and the title bar with it' ((Bar) -eq 'ffffff')
+Shot 'window-light'
+[void][W]::PostMessage((Settings), 0x10, [IntPtr]::Zero, [IntPtr]::Zero); Start-Sleep 1
+$first = OpenAddon
+Check 'opened again it is still light' ((Back) -eq 'ffffff')
+Press $darkSwitch[0] $darkSwitch[1]; Start-Sleep 1
+Check 'and black again when switched back' ((Back) -eq '000000' -and (Bar) -eq '000000')
+Check 'the mode is kept' ((Chosen 'Dark') -eq 1)
 Press $switch[0] $switch[1]; Start-Sleep 2
 Check 'the switch turns the circles on' (Running)
 Check 'and on again at sign-in' ((AtSignIn) -like '*--start*')
@@ -441,7 +459,8 @@ $first = OpenAddon; Start-Sleep 3
 Check 'opening the new version ends the old one' $run.HasExited
 $name = New-Object System.Text.StringBuilder 64; [void][W]::GetWindowText((Window 'rustyfiles.TrafficLights'), $name, 64)
 Write-Host "INFO running version $name"
-Check 'and the new one is running' ((Running) -and "$name" -eq '0.2.0')
+$version = (Select-String -Path "$PSScriptRoot/../Cargo.toml" -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+Check 'and the new one is running' ((Running) -and "$name" -eq $version)
 [void][W]::PostMessage((Settings), 0x10, [IntPtr]::Zero, [IntPtr]::Zero); Start-Sleep 1
 Front $note
 $d = Dots $note
