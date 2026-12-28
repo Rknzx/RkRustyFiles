@@ -374,6 +374,17 @@ Shot 'window-off'
 function Back { $p = New-Object W+P; [void][W]::ClientToScreen((Settings), [ref]$p); ColourAt @(($p.X + 8), ($p.Y + 8)) }
 function Bar { $f = Frame (Settings); ColourAt @([int](($f.L + $f.Rt) / 2), ($f.T + 8)) }
 $darkSwitch = @(377, 333)
+# the outermost pixel in the middle of each side
+function Edges {
+  $f = Frame (Settings); $x = [int](($f.L + $f.Rt) / 2); $y = [int](($f.T + $f.B) / 2)
+  @(@($f.L, $y), @(($f.Rt - 1), $y), @($x, $f.T), @($x, ($f.B - 1))) | ForEach-Object { ColourAt $_ }
+}
+function NoLine($when) {
+  $edges = @(Edges)
+  Write-Host "INFO edges $when (left right top bottom): $($edges -join ' ')"
+  Check "no light line around the window $when" (@($edges | Where-Object { $_ -ne '000000' }).Count -eq 0)
+}
+NoLine 'when first opened'
 Write-Host "INFO as first opened: background $(Back), title bar $(Bar)"
 Check 'the window is black when first opened' ((Back) -eq '000000')
 Check 'and so is its title bar' ((Bar) -eq '000000')
@@ -387,6 +398,7 @@ $first = OpenAddon
 Check 'opened again it is still light' ((Back) -eq 'ffffff')
 Press $darkSwitch[0] $darkSwitch[1]; Start-Sleep 1
 Check 'and black again when switched back' ((Back) -eq '000000' -and (Bar) -eq '000000')
+NoLine 'switched back to dark'
 Check 'the mode is kept' ((Chosen 'Dark') -eq 1)
 Press $switch[0] $switch[1]; Start-Sleep 2
 Check 'the switch turns the circles on' (Running)

@@ -7,7 +7,7 @@ use std::cell::RefCell;
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::*;
-use windows::Win32::Graphics::Dwm::{DWMWA_CAPTION_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
+use windows::Win32::Graphics::Dwm::{DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR, DWMWA_COLOR_DEFAULT, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::Dialogs::{CC_ANYCOLOR, CC_FULLOPEN, CC_RGBINIT, CHOOSECOLORW, ChooseColorW};
@@ -264,14 +264,17 @@ fn repaint(h: HWND) {
     let _ = unsafe { InvalidateRect(Some(h), None, false) };
 }
 
-/// The title bar in the same black or white as the window (the colour is Windows 11's to take; before it, only dark or light).
+/// The title bar in the same black or white as the window (the colours are Windows 11's to take; before it, only dark or light).
 fn dress(h: HWND, dark: bool) {
     let back = colorref(if dark { DARK.back } else { LIGHT.back });
     let on: BOOL = dark.into();
+    // (the thin line Windows draws around a window shows light on black: black too then, and Windows' own on white)
+    let edge = if dark { back } else { COLORREF(DWMWA_COLOR_DEFAULT) };
     // SAFETY: our own window; each value has the size the call is told
     unsafe {
         let _ = DwmSetWindowAttribute(h, DWMWA_USE_IMMERSIVE_DARK_MODE, (&raw const on).cast(), size_of::<BOOL>() as u32);
         let _ = DwmSetWindowAttribute(h, DWMWA_CAPTION_COLOR, (&raw const back).cast(), size_of::<COLORREF>() as u32);
+        let _ = DwmSetWindowAttribute(h, DWMWA_BORDER_COLOR, (&raw const edge).cast(), size_of::<COLORREF>() as u32);
         // (a title bar already on screen is drawn again only when told)
         let _ = SetWindowPos(h, None, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
     }
