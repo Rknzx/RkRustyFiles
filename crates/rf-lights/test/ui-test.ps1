@@ -26,7 +26,8 @@ public static class W {
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindow(string c, string t);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
   [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr h, ref P p);
-  [DllImport("user32.dll")] public static extern bool SetDlgItemInt(IntPtr h, int id, uint value, bool signed);
+  [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr h, int id);
+  [DllImport("user32.dll")] public static extern uint GetDlgItemInt(IntPtr h, int id, IntPtr ok, bool signed);
   [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
   [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr h, int a, out R r, int n);
   public static List<IntPtr> Top() { var all = new List<IntPtr>(); EnumWindows((h, l) => { all.Add(h); return true; }, IntPtr.Zero); return all; }
@@ -320,6 +321,20 @@ function Press($x, $y) { $p = New-Object W+P; [void][W]::ClientToScreen((Setting
 $switch = @(377, 97); $reset = @(85, 333)
 function Swatch($row, $i) { @((124 + $i * 31), (173 + $row * 50)) }
 function Pick($row, $i) { $p = Swatch $row $i; Press $p[0] $p[1] }
+# the colour window is looked at, and its OK pressed
+function Answer($box, $name) {
+  [void][W]::SetCursorPos(40, 600); Start-Sleep -Milliseconds 300
+  $r = Frame $box; $img = Grab
+  $part = $img.Clone((New-Object System.Drawing.Rectangle ([Math]::Max(0, $r.L)), ([Math]::Max(0, $r.T)), ([Math]::Min($img.Width - [Math]::Max(0, $r.L), $r.Rt - $r.L)), ([Math]::Min($img.Height - [Math]::Max(0, $r.T), $r.B - $r.T))), $img.PixelFormat)
+  $m = New-Object System.IO.MemoryStream
+  $part.Save($m, [System.Drawing.Imaging.ImageFormat]::Png)
+  Write-Host "PICTURE $name $([Convert]::ToBase64String($m.ToArray()))"
+  Write-Host "INFO $name boxes say $([W]::GetDlgItemInt($box, 706, [IntPtr]::Zero, $false)), $([W]::GetDlgItemInt($box, 707, [IntPtr]::Zero, $false)), $([W]::GetDlgItemInt($box, 708, [IntPtr]::Zero, $false))"
+  $ok = Rect ([W]::GetDlgItem($box, 1))
+  Click ([int](($ok.L + $ok.Rt) / 2)) ([int](($ok.T + $ok.B) / 2))
+  Check "$name closes the colour window" (-not [W]::IsWindow($box))
+  Write-Host "INFO $name kept $('{0:x6}' -f [int](Chosen 'Maximise'))"
+}
 function ColourAt($p) {
   [void][W]::SetCursorPos(40, 600); Start-Sleep -Milliseconds 500
   $img = Grab; $c = $img.GetPixel($p[0], $p[1]); $img.Dispose()
@@ -376,16 +391,29 @@ if ($r.red -and $r.green -and $r.yellow -and $n.red -and $n.green -and $n.yellow
   Shot 'window-colours'
   Picture 'colours'
 
-  # any other colour, from Windows' own colour window
+  # any other colour, from Windows' own colour window, used as a person uses it: (1) one of its basic colours is clicked
   Pick 1 8; Start-Sleep 2
   $box = [W]::FindWindow('#32770', 'Color')
   Check 'the last place opens the colour window' ($box -ne [IntPtr]::Zero)
   if ($box -ne [IntPtr]::Zero) {
-    [void][W]::SetDlgItemInt($box, 706, 18, $false); [void][W]::SetDlgItemInt($box, 707, 52, $false); [void][W]::SetDlgItemInt($box, 708, 86, $false)
-    Start-Sleep 1
-    [void][W]::PostMessage($box, 0x111, [IntPtr]1, [IntPtr]::Zero); Start-Sleep 2
-    Check 'a colour of one''s own is kept' ((Chosen 'Maximise') -eq 0x123456)
-    Both 'a size circle in a colour of one''s own' $n.green $r.green '123456'
+    $grid = Rect ([W]::GetDlgItem($box, 720))
+    Click ([int]($grid.L + ($grid.Rt - $grid.L) / 16)) ([int]($grid.T + ($grid.B - $grid.T) / 12))
+    Answer $box 'picker-basic'
+    Check 'a basic colour from the colour window is kept' ((Chosen 'Maximise') -eq 0xff8080)
+    Both 'a size circle in a basic colour' $n.green $r.green 'ff8080'
+  }
+  # (2) numbers are typed into its Red, Green and Blue boxes
+  Pick 1 8; Start-Sleep 2
+  $box = [W]::FindWindow('#32770', 'Color')
+  if ($box -ne [IntPtr]::Zero) {
+    foreach ($field in @(@(706, '18'), @(707, '52'), @(708, '86'))) {
+      $e = Rect ([W]::GetDlgItem($box, $field[0]))
+      Click ([int](($e.L + $e.Rt) / 2)) ([int](($e.T + $e.B) / 2))
+      [System.Windows.Forms.SendKeys]::SendWait("{END}{BACKSPACE 3}$($field[1])"); Start-Sleep -Milliseconds 500
+    }
+    Answer $box 'picker-typed'
+    Check 'a typed colour is kept' ((Chosen 'Maximise') -eq 0x123456)
+    Both 'a size circle in a typed colour' $n.green $r.green '123456'
     Shot 'window-own-colour'
   }
   Press $reset[0] $reset[1]; Start-Sleep 1
