@@ -34,6 +34,8 @@ public static class W {
 }
 '@
 $CONTROL = 'rustyfiles.TrafficLights'
+# (PowerShell hands a plain $null to Windows as an empty text, which matches nothing)
+function Control { [W]::FindWindow($CONTROL, [NullString]::Value) }
 function MoveTo($x, $y) {
   $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
   [W]::mouse_event(0x8001, [int][Math]::Ceiling($x * 65535 / ($b.Width - 1)), [int][Math]::Ceiling($y * 65535 / ($b.Height - 1)), 0, [UIntPtr]::Zero)
@@ -76,9 +78,10 @@ $opened = @()
 1..5 | ForEach-Object { $opened += Start-Process notepad -PassThru; Start-Sleep 2 }
 $chrome = "$env:ProgramFiles/Google/Chrome/Application/chrome.exe"
 Start-Process $chrome -ArgumentList '--no-first-run', '--no-default-browser-check', "--user-data-dir=$env:TEMP/perf-chrome", '--window-position=20,40', '--window-size=800,500', 'about:blank'
-$opened += Start-Process pwsh -ArgumentList '-NoProfile', '-File', $barScript -PassThru
+$opened += Start-Process powershell -ArgumentList '-NoProfile', '-File', $barScript -PassThru -RedirectStandardError $barScript.Replace('.ps1', '.err')
 Start-Sleep 12
-$script:bar = [W]::FindWindow($null, 'perf-bar')
+$script:bar = [W]::FindWindow([NullString]::Value, 'perf-bar')
+if ($script:bar -eq [IntPtr]::Zero) { Write-Host "INFO the colour window did not open: $(Get-Content -Raw $barScript.Replace('.ps1', '.err'))" }
 $notes = @(Get-Process notepad | Where-Object MainWindowHandle | ForEach-Object MainWindowHandle)
 $i = 0; foreach ($n in $notes) { [void][W]::MoveWindow($n, 80 + 60 * $i, 60 + 50 * $i, 520, 360, $true); $i++ }
 Write-Host "INFO Windows build $([Environment]::OSVersion.Version.Build), $([Environment]::ProcessorCount) processors, $($notes.Count) Notepads, bar $($script:bar)"
@@ -158,7 +161,7 @@ function Usage($p, $seconds) {
 
 if ($Drive) {
   while (-not (Test-Path $Until)) {
-    $control = [W]::FindWindow($CONTROL, $null)
+    $control = Control
     if ($control -eq [IntPtr]::Zero) { Start-Sleep -Milliseconds 300; continue }
     Write-Host 'INFO a copy under the profiler: kept busy'
     Start-Sleep 3
@@ -196,7 +199,7 @@ foreach ($round in 1..$Rounds) {
       $p.Refresh()
       $row.privateMB = $p.PrivateMemorySize64 / 1MB; $row.handles = $p.HandleCount
       $row.gdi = [W]::GetGuiResources($p.Handle, 0); $row.user = [W]::GetGuiResources($p.Handle, 1)
-      [void][W]::PostMessage([W]::FindWindow($CONTROL, $null), 0x10, [IntPtr]::Zero, [IntPtr]::Zero)
+      [void][W]::PostMessage((Control), 0x10, [IntPtr]::Zero, [IntPtr]::Zero)
       if (-not $p.WaitForExit(5000)) { $p.Kill(); Write-Host "INFO $name did not leave when asked" }
     } else {
       $dwm = Get-Process dwm

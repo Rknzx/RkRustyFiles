@@ -22,7 +22,8 @@ Remove-Item $done -ErrorAction SilentlyContinue
 $driver = Start-Process pwsh -ArgumentList '-NoProfile', '-File', (Join-Path $PSScriptRoot 'perf.ps1'), '-Drive', '-Until', $done -PassThru -NoNewWindow
 Start-Sleep 40
 $ErrorActionPreference = 'Continue'
-fast-anything scan --details -- cargo run --release -- --start
+# (the .cmd by name: PowerShell's own wrapper drops the `--`)
+fast-anything.cmd scan --details -- cargo run --release -- --start
 Write-Host "INFO scan ended with $LASTEXITCODE"
 New-Item -ItemType File $done | Out-Null
 if (-not $driver.WaitForExit(120000)) { $driver.Kill() }
