@@ -125,6 +125,8 @@ struct Drag {
     up: Option<Instant>,
     /// The window is moved from here: where the pointer holds it, from its corner.
     carried: Option<POINT>,
+    /// Where the pointer was when the window was last asked to follow it.
+    sent: POINT,
 }
 
 thread_local! {
@@ -389,7 +391,8 @@ unsafe extern "system" fn light_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> L
 }
 
 /// Has Windows move another program's window from a press on ours, as it moves one pulled by its title bar (and snaps it).
-/// It does so only while the two share their input, so they share it until the button is let go.
+/// It does so only while the two share their input, so they share it until the button is let go. A Store app's window
+/// (Settings for one) takes no notice of being asked, so it is moved from here.
 fn pull(target: HWND) {
     end_drag();
     // SAFETY: messages without pointers, plain reads, and two threads' input joined and, by the timer below, parted again
@@ -399,14 +402,21 @@ fn pull(target: HWND) {
             return;
         }
         let thread = GetWindowThreadProcessId(target, None);
-        if thread == 0 || !AttachThreadInput(GetCurrentThreadId(), thread, true).as_bool() {
+        let mut name = [0u16; 32];
+        let n = GetClassNameW(target, &mut name).max(0) as usize;
+        let store = w!("ApplicationFrameWindow").as_wide() == &name[..n];
+        if thread == 0 || (!store && !AttachThreadInput(GetCurrentThreadId(), thread, true).as_bool()) {
             return;
         }
         let mut at = POINT::default();
         let _ = GetCursorPos(&mut at);
-        let timer = SetTimer(None, 0, 10, Some(dragging));
-        DRAG.set(Some(Drag { target: target.0 as isize, thread, timer, since: Instant::now(), at, started: false, up: None, carried: None }));
         let _ = SetForegroundWindow(target);
+        let timer = SetTimer(None, 0, 10, Some(dragging));
+        let carried = store.then(|| grip_of(target, at));
+        DRAG.set(Some(Drag { target: target.0 as isize, thread, timer, since: Instant::now(), at, started: false, up: None, carried, sent: at }));
+        if store {
+            return;
+        }
         // (joining resets which keys are down, and Windows starts no move with the button up)
         let mut keys = [0u8; 256];
         if GetKeyboardState(&mut keys).is_ok() {
@@ -452,12 +462,15 @@ unsafe extern "system" fn dragging(_: HWND, _: u32, _: usize, _: u32) {
                 drop_at(target, pointer);
                 return end_drag();
             }
-            let _ = SetWindowPos(target, None, pointer.x - grip.x, pointer.y - grip.y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+            // (only when the pointer has moved: a slow program must not be left a queue of moves to work through)
+            if pointer != drag.sent {
+                drag.sent = pointer;
+                let _ = SetWindowPos(target, None, pointer.x - grip.x, pointer.y - grip.y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+            }
         } else if down {
             drag.up = None;
-            // (a Store app's window, Settings for one, takes no notice of being asked to move: it answers, and has begun no
-            // move. It is moved from here then)
-            if !drag.started && drag.since.elapsed() >= Duration::from_millis(80) && SendMessageTimeoutW(target, WM_NULL, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG, 5, None).0 != 0 {
+            // (a window that answers and has still begun no move takes no notice of being asked: it is moved from here)
+            if !drag.started && drag.since.elapsed() >= Duration::from_millis(300) && SendMessageTimeoutW(target, WM_NULL, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG, 5, None).0 != 0 {
                 part(drag.thread);
                 drag.carried = Some(grip_of(target, drag.at));
             }
