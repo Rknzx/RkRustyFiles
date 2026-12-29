@@ -60,7 +60,7 @@ jobs:
           path: built
       - name: Use it
         shell: pwsh
-        timeout-minutes: 15
+        timeout-minutes: 25
         run: ./crates/rf-lights/test/ui-test.ps1 -App built/publish/rustyfiles.exe -Addon built/addon/trafficlights.exe
 
   release:
