@@ -19,6 +19,8 @@ public class Lab : Form {
   [DllImport("user32.dll")] static extern short GetKeyState(int k);
   [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] static extern short GetAsyncKeyState(int k);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string name, string title);
+  [DllImport("user32.dll")] static extern bool ScreenToClient(IntPtr h, ref Point p);
   public IntPtr Target; public string Way, LogPath; bool fired; Point from;
   public Lab() { FormBorderStyle = FormBorderStyle.None; StartPosition = FormStartPosition.Manual; ShowInTaskbar = false; TopMost = true; BackColor = Color.Orange; }
   protected override CreateParams CreateParams { get { var p = base.CreateParams; p.ExStyle |= 0x08000000 | 0x80 | 0x08; return p; } }
@@ -52,7 +54,14 @@ public class Lab : Form {
       AttachThreadInput(ours, theirs, true); SetForegroundWindow(Target);
       var s = new byte[256]; GetKeyboardState(s); s[1] |= 0x80; SetKeyboardState(s);
       var p = Cursor.Position; var at = (IntPtr)((p.Y << 16) | (p.X & 0xffff));
-      if (Way == "keys-syscommand") PostMessage(Target, 0x112, move, IntPtr.Zero);
+      var title = FindWindowEx(Target, IntPtr.Zero, "ApplicationFrameTitleBarWindow", null);
+      var sink = FindWindowEx(Target, IntPtr.Zero, "ApplicationFrameInputSinkWindow", null);
+      var into = Cursor.Position; var child = Way.EndsWith("sink") ? sink : title; ScreenToClient(child, ref into);
+      var inside = (IntPtr)((into.Y << 16) | (into.X & 0xffff));
+      Say("title " + title + " sink " + sink);
+      if (Way.StartsWith("keys-down")) PostMessage(child, 0x201, (IntPtr)1, inside);
+      else if (Way == "keys-nc-title") PostMessage(title, 0xA1, (IntPtr)2, at);
+      else if (Way == "keys-syscommand") PostMessage(Target, 0x112, move, IntPtr.Zero);
       else if (Way == "keys-syscommand-at") PostMessage(Target, 0x112, move, at);
       else if (Way == "keys-nclbuttondown") PostMessage(Target, 0xA1, (IntPtr)2, at);
       else if (Way == "keys-keyboard") PostMessage(Target, 0x112, (IntPtr)0xF010, IntPtr.Zero);
@@ -161,7 +170,7 @@ $watch = {
   $now = Rect $h
   "moved $($now.L - $was.L),$($now.T - $was.T) of 150,90; $($seen -join ' / ')"
 }
-foreach ($way in 'keys-syscommand', 'keys-syscommand-at', 'keys-nclbuttondown') {
+foreach ($way in 'keys-nc-title', 'keys-down-title', 'keys-down-sink') {
   foreach ($round in 1, 2) { Try-Way $way "settings $round" {} $watch }
 }
 Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
