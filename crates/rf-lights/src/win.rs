@@ -9,6 +9,7 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{CreateMutexW, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, QueryFullProcessImageNameW, WaitForSingleObject};
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook};
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetProcessDpiAwarenessContext};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, PCWSTR, w};
 
@@ -25,10 +26,13 @@ const RUN_NAME: &str = "rustyfiles Traffic Lights";
 const EVERY_MS: u32 = 30;
 /// How often a window is asked for its buttons again with nothing changed.
 const ASK_AGAIN: Duration = Duration::from_millis(1500);
-/// How often the title bar's colour is read for a window behind; the window in front is read at every look.
-const READ_AGAIN: Duration = Duration::from_millis(300);
-/// After another window came to the front, or one was let go of, every title bar is read at every look for this long: the
-/// colours fade from one to the other.
+/// How often a title bar's colour is read while nothing says it may have changed: the window in front, and one behind. A read is a
+/// copy from the screen, which takes milliseconds and makes Windows' compositor work too.
+const FRONT_AGAIN: Duration = Duration::from_millis(90);
+const READ_AGAIN: Duration = Duration::from_millis(1000);
+/// After something that may change a title bar's colour, it is read at every look for this long: the colours fade from one to the
+/// other. Every title bar after another window came to the front, one was let go of or Windows changed its theme; only the one in
+/// front after a click or a new title, which a program may repeat for as long as it runs.
 const FRESH_FOR: Duration = Duration::from_millis(600);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -83,7 +87,7 @@ struct Lights {
     insets: RECT,
     /// The title bar's colour row by row from its top (0x00RRGGBB), so that the program's own marks are covered.
     back: Vec<u32>,
-    /// When the title bar's colour was last read.
+    /// When the title bar's colour was last looked for.
     read: Option<Instant>,
     drawn: Option<Picture>,
     /// Where the overlay stands on screen.
@@ -96,6 +100,7 @@ thread_local! {
     /// The window its user is moving or resizing, or 0.
     static MOVING: Cell<isize> = const { Cell::new(0) };
     static FRESH_UNTIL: Cell<Option<Instant>> = const { Cell::new(None) };
+    static FRONT_FRESH_UNTIL: Cell<Option<Instant>> = const { Cell::new(None) };
     static COLOURS: Cell<[u32; 3]> = const { Cell::new(colours::DEFAULT) };
 }
 
@@ -210,6 +215,7 @@ pub fn run() {
             (EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND),
             (EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE),
             (EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE),
+            (EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_NAMECHANGE),
         ] {
             SetWinEventHook(first, last, None, Some(on_event), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
         }
@@ -256,6 +262,11 @@ unsafe extern "system" fn control_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) 
                 look();
                 LRESULT(0)
             }
+            // (a change of theme or of Windows' colours: title bars change theirs)
+            WM_SETTINGCHANGE | WM_THEMECHANGED | WM_SYSCOLORCHANGE | WM_DWMCOLORIZATIONCOLORCHANGED => {
+                freshen();
+                DefWindowProcW(h, m, wp, lp)
+            }
             COLOURS_CHANGED => {
                 COLOURS.set(colours::load());
                 look();
@@ -277,6 +288,9 @@ unsafe extern "system" fn on_event(_: HWINEVENTHOOK, event: u32, h: HWND, object
     }
     match event {
         EVENT_OBJECT_LOCATIONCHANGE => follow(h),
+        // (a browser switching tabs, or a program going to another page: the next look reads it)
+        // SAFETY: a plain read
+        EVENT_OBJECT_NAMECHANGE if unsafe { GetForegroundWindow() } == h => freshen_front(),
         EVENT_SYSTEM_MOVESIZESTART => MOVING.set(h.0 as isize),
         EVENT_SYSTEM_MOVESIZEEND => {
             MOVING.set(0);
@@ -294,6 +308,10 @@ unsafe extern "system" fn on_event(_: HWINEVENTHOOK, event: u32, h: HWND, object
 
 fn freshen() {
     FRESH_UNTIL.set(Some(Instant::now() + FRESH_FOR));
+}
+
+fn freshen_front() {
+    FRONT_FRESH_UNTIL.set(Some(Instant::now() + FRESH_FOR));
 }
 
 unsafe extern "system" fn collect(h: HWND, found: LPARAM) -> BOOL {
@@ -652,7 +670,8 @@ fn resize(l: &mut Lights, size: (i32, i32)) {
             (b.left, b.right) = (b.left + wider, b.right + wider);
         }
     }
-    l.size = size;
+    // (a title bar may be of another height or colour at another size)
+    (l.size, l.read) = (size, None);
 }
 
 /// The window moved or changed size: its cover goes with it at once.
@@ -723,7 +742,13 @@ fn look() {
     let mut pointer = POINT::default();
     // SAFETY: plain reads
     let (_, front) = unsafe { (GetCursorPos(&mut pointer), GetForegroundWindow()) };
-    let fresh = FRESH_UNTIL.get().is_some_and(|until| Instant::now() < until);
+    // (a click may change a tab or a page, and its colour with it)
+    // SAFETY: a plain read of the mouse buttons
+    if [VK_LBUTTON, VK_RBUTTON].iter().any(|b| unsafe { GetAsyncKeyState(b.0 as i32) } != 0) {
+        freshen_front();
+    }
+    let lasts = |until: Option<Instant>| until.is_some_and(|until| Instant::now() < until);
+    let (fresh, front_fresh) = (lasts(FRESH_UNTIL.get()), lasts(FRONT_FRESH_UNTIL.get()));
     ALL.with(|all| {
         let Ok(mut all) = all.try_borrow_mut() else { return };
         all.values_mut().for_each(|l| l.seen = false);
@@ -793,11 +818,18 @@ fn look() {
             // (not while the pointer is on what stands right beside the cover: that lights up, and the cover would copy it)
             let beside = 48 * dpi / 96;
             let pointed = pointer.y >= area.top && pointer.y < area.bottom && (pointer.x >= area.right && pointer.x < area.right + beside || pointer.x < area.left && pointer.x >= area.left - beside);
-            if !pointed
-                && (h == front || fresh || l.read.is_none_or(|at| at.elapsed() >= READ_AGAIN))
-                && let Some(back) = read_back(h, area, frame, dpi)
-            {
-                (l.back, l.read) = (back, Some(Instant::now()));
+            let again = match h == front {
+                _ if fresh => Duration::ZERO,
+                true if front_fresh => Duration::ZERO,
+                true => FRONT_AGAIN,
+                false => READ_AGAIN,
+            };
+            if !pointed && l.read.is_none_or(|at| at.elapsed() >= again) {
+                if let Some(back) = read_back(h, area, frame, dpi) {
+                    l.back = back;
+                }
+                // (also when something lay over it: asking where it shows costs the other programs a message a time)
+                l.read = Some(Instant::now());
             }
             paint(l, area, frame, dpi);
         }

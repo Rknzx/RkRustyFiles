@@ -123,18 +123,24 @@ function Latency {
   $cover = BarCover
   if ($cover -eq [IntPtr]::Zero) { return $null }
   $c = Rect $cover; $f = Rect $script:bar
-  $dc = [W]::GetDC([IntPtr]::Zero)
   $spot = @(($c.L + 4), ($c.T + 16)); $outside = @(($c.L - 30), ($c.T + 16))
-  $colour = @()
-  foreach ($k in 1..10) {
+  # the window's colour is changed, and the answer is how much later than the window the cover shows it
+  $change = {
+    param($k)
     [void][W]::PostMessage($script:bar, 0x8005, [IntPtr]::Zero, [IntPtr]::Zero)
-    Start-Sleep -Milliseconds 1
-    $was = [W]::GetPixel($dc, $spot[0], $spot[1])
-    # (the window's own new colour first, then how much longer the cover takes)
     $wanted = if ($k % 2) { 0x00F0DCC8 } else { 0x005A2828 }
     [void][W]::Until($outside[0], $outside[1], $wanted)
-    $colour += [W]::Until($spot[0], $spot[1], $wanted)
-    Start-Sleep -Milliseconds (250 + 37 * $k)
+    [W]::Until($spot[0], $spot[1], $wanted)
+  }
+  # by itself, with nothing the add-on could notice
+  $colour = @()
+  foreach ($k in 1..10) { $colour += & $change $k; Start-Sleep -Milliseconds (700 + 37 * $k) }
+  # right after a click in the window, as a person changing a tab or a page does it
+  $clicked = @()
+  foreach ($k in 11..20) {
+    MoveTo ($f.L + 100) ($f.T + 150); Start-Sleep -Milliseconds (700 + 37 * ($k - 10))
+    [W]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 60; [W]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
+    $clicked += & $change $k
   }
   $hover = @()
   foreach ($k in 1..10) {
@@ -144,7 +150,7 @@ function Latency {
     $hover += [W]::Until($f.Rt - 18, $c.T + 16, 0x00434AC6)
   }
   Park
-  @{ colour = $colour; hover = $hover }
+  @{ colour = $colour; clicked = $clicked; hover = $hover }
 }
 
 function Median($v) { $s = @($v | Sort-Object); if (-not $s.Count) { return $null }; $s[[int][Math]::Floor($s.Count / 2)] }
@@ -196,6 +202,7 @@ foreach ($round in 1..$Rounds) {
       $late = Latency
       if ($late) {
         $row.colourMs = Median ($late.colour | Where-Object { $_ -ge 0 }); $row.colourMissed = @($late.colour | Where-Object { $_ -lt 0 }).Count
+        $row.clickColourMs = Median ($late.clicked | Where-Object { $_ -ge 0 }); $row.clickColourMissed = @($late.clicked | Where-Object { $_ -lt 0 }).Count
         $row.hoverMs = Median ($late.hover | Where-Object { $_ -ge 0 }); $row.hoverMissed = @($late.hover | Where-Object { $_ -lt 0 }).Count
       }
       $p.Refresh()
@@ -217,7 +224,7 @@ Get-Process notepad, chrome -ErrorAction SilentlyContinue | Stop-Process -Force
 $opened[-1] | Stop-Process -Force -ErrorAction SilentlyContinue
 
 Write-Host 'TABLE build: median (lowest to highest) over the rounds'
-foreach ($what in 'idleMcycles', 'idleCpu', 'idleDwm', 'dragMcycles', 'behind', 'looks', 'colourMs', 'colourMissed', 'hoverMs', 'hoverMissed', 'privateMB', 'handles', 'gdi', 'user') {
+foreach ($what in 'idleMcycles', 'idleCpu', 'idleDwm', 'dragMcycles', 'behind', 'looks', 'colourMs', 'colourMissed', 'clickColourMs', 'clickColourMissed', 'hoverMs', 'hoverMissed', 'privateMB', 'handles', 'gdi', 'user') {
   $line = "TABLE $what"
   foreach ($name in 'none', 'before', 'after') {
     $v = @($rows | Where-Object build -eq $name | ForEach-Object { $_.$what } | Where-Object { $null -ne $_ } | Sort-Object)
