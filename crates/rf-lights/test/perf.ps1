@@ -55,7 +55,7 @@ function BarCover {
 # the windows: Notepads, a browser (which draws its own title bar) and a window whose title bar's colour can be changed
 $barScript = Join-Path $env:TEMP 'perf-bar.ps1'
 Set-Content $barScript @'
-Add-Type -ReferencedAssemblies System.Windows.Forms, System.Drawing, System.Windows.Forms.Primitives, System.ComponentModel.Primitives, System.Drawing.Primitives @"
+Add-Type -ReferencedAssemblies System.Windows.Forms, System.Drawing @"
 using System; using System.Drawing; using System.Windows.Forms;
 public class Bar : Form {
   static readonly Color One = Color.FromArgb(40, 40, 90), Two = Color.FromArgb(200, 220, 240);
@@ -161,14 +161,14 @@ function Usage($p, $seconds) {
 
 if ($Drive) {
   while (-not (Test-Path $Until)) {
-    $control = Control
-    if ($control -eq [IntPtr]::Zero) { Start-Sleep -Milliseconds 300; continue }
+    $copy = Control
+    if ($copy -eq [IntPtr]::Zero) { Start-Sleep -Milliseconds 300; continue }
     Write-Host 'INFO a copy under the profiler: kept busy'
     Start-Sleep 3
     [void][W]::SetForegroundWindow($notes[0]); Park; Start-Sleep 8
     $null = Drag
     $null = Latency
-    [void][W]::PostMessage($control, 0x10, [IntPtr]::Zero, [IntPtr]::Zero)
+    [void][W]::PostMessage($copy, 0x10, [IntPtr]::Zero, [IntPtr]::Zero)
     Start-Sleep 3
   }
   Get-Process notepad, chrome -ErrorAction SilentlyContinue | Stop-Process -Force
