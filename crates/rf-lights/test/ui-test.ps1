@@ -122,12 +122,50 @@ function MoveTo($x, $y) {
   $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
   [W]::mouse_event(0x8001, [int][Math]::Ceiling($x * 65535 / ($b.Width - 1)), [int][Math]::Ceiling($y * 65535 / ($b.Height - 1)), 0, [UIntPtr]::Zero)
 }
+function Grip($f, $fromEdge, $atLeft) {
+  if ($fromEdge -eq 0) { [int](($f.L + $f.Rt) / 2) } elseif ($atLeft) { $f.L + $fromEdge } else { $f.Rt - $fromEdge }
+}
+# pressed at a point and pulled: whether the window came along (it is put back afterwards)
+function Pull($h, $x, $y) {
+  $was = Rect $h; $zoomed = [W]::IsZoomed($h)
+  MoveTo $x $y; Start-Sleep -Milliseconds 300
+  [W]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 150
+  for ($i = 1; $i -le 12; $i++) { MoveTo ($x - $i * 6) ($y + $i * 7); Start-Sleep -Milliseconds 20 }
+  [W]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 600
+  $now = Rect $h
+  $moved = [Math]::Abs($now.L - $was.L) -gt 30 -or [Math]::Abs($now.T - $was.T) -gt 30
+  if ($zoomed) { [void][W]::ShowWindow($h, 3) } else { [void][W]::ShowWindow($h, 9); [void][W]::MoveWindow($h, $was.L, $was.T, $was.Rt - $was.L, $was.B - $was.T, $true) }
+  Start-Sleep 2
+  $moved
+}
+function DoubleClick($x, $y) {
+  [void][W]::SetCursorPos($x, $y); Start-Sleep -Milliseconds 700
+  foreach ($n in 1, 2) { [W]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 30; [W]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 60 }
+  Start-Sleep -Milliseconds 1500
+}
+# the window's outermost column beside the circles is as it is with the add-on off: a border down the window's edge runs on
+function Edge($name, $h) {
+  Front $h; [void][W]::SetCursorPos(500, 600); Start-Sleep 1
+  $o = Cover $h
+  if ($o -eq [IntPtr]::Zero) { Check "$name has a cover to look at" $false; return }
+  $r = Rect $o; $f = Frame $h
+  $x = if (($r.L + $r.Rt) -lt ($f.L + $f.Rt)) { $f.L } else { $f.Rt - 1 }
+  $column = { $img = Grab; for ($y = $r.T; $y -lt $r.B; $y++) { $p = $img.GetPixel($x, $y); '{0:x2}{1:x2}{2:x2}' -f $p.R, $p.G, $p.B }; $img.Dispose() }
+  $with = @(& $column)
+  [void][W]::PostMessage([W]::FindWindow('rustyfiles.TrafficLights', [NullString]::Value), 0x10, [IntPtr]::Zero, [IntPtr]::Zero); Start-Sleep 2
+  $without = @(& $column)
+  $script:lights = Start-Process (Join-Path $dir 'trafficlights.exe') -ArgumentList '--start' -PassThru; Start-Sleep 4
+  $bad = @(0..($with.Count - 1) | Where-Object { $with[$_] -ne $without[$_] })
+  $mid = [int]($with.Count / 2)
+  Write-Host "INFO $name outer column at x=$x, rows changed by the cover: $($bad.Count) of $($with.Count), middle row $($with[$mid]) with and $($without[$mid]) without, rows $(($bad | Select-Object -First 4 | ForEach-Object { "$_=$($with[$_])/$($without[$_])" }) -join ' ')"
+  Check "$name cover leaves the window's outer edge as it was" ($bad.Count -eq 0)
+}
 # the window is taken by its title bar and moved, and the cover is looked at right after each step
-function Drag($name, $h) {
+function Drag($name, $h, $fromEdge = 0, $atLeft = $false) {
   $o = Cover $h
   if ($o -eq [IntPtr]::Zero) { Check "$name has a cover to drag" $false; return }
   $f = Frame $h; $was = Rect $h; $w = $was; $c = Rect $o
-  $x = [int](($f.L + $f.Rt) / 2); $y = $f.T + 12
+  $x = Grip $f $fromEdge $atLeft; $y = $f.T + 12
   $dx = $c.L - $w.L; $dy = $c.T - $w.T
   MoveTo $x $y; Start-Sleep -Milliseconds 300
   [W]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 200
@@ -145,12 +183,12 @@ function Drag($name, $h) {
   [void][W]::MoveWindow($h, $was.L, $was.T, $was.Rt - $was.L, $was.B - $was.T, $true); Start-Sleep 2
 }
 # a maximised window pulled loose by its title bar shrinks and follows the mouse, and the cover with it
-function Unstick($name, $h) {
+function Unstick($name, $h, $fromEdge = 0, $atLeft = $false) {
   $was = Rect $h
   [void][W]::ShowWindow($h, 3); Start-Sleep 3
   $o = Cover $h
   if ($o -eq [IntPtr]::Zero) { Check "$name maximised has a cover" $false; return }
-  $f = Frame $h; $x = [int](($f.L + $f.Rt) / 2); $y = $f.T + 12
+  $f = Frame $h; $x = Grip $f $fromEdge $atLeft; $y = $f.T + 12
   MoveTo $x $y; Start-Sleep -Milliseconds 300
   [W]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 200
   $behind = 0
@@ -198,11 +236,47 @@ function Try-Program($name, $process, $side) {
 
   if ($process -eq 'rustyfiles') {
     Check "$name draws its own circles, with nothing laid over it" ((Cover $h) -eq [IntPtr]::Zero)
+    # (everything round the circles moves the window, as the rest of the title bar does)
+    foreach ($spot in @(
+        @('between two circles', [int](($d.red[0] + $d.green[0]) / 2), $d.red[1]),
+        @('just under a circle', $d.green[0], ($d.green[1] + 11)),
+        @('just past the last circle', ($d.yellow[0] + $inward * 9), $d.yellow[1]),
+        @('between the corner and the first circle', ($d.red[0] - $inward * 12), $d.red[1]))) {
+      Front $h
+      Check "$name is dragged $($spot[0])" (Pull $h $spot[1] $spot[2])
+    }
+    Front $h
+    $d = Dots $h
   } else {
     Check "$name no line or box beside the circles" ((Seam $name $h) -eq 0)
     Drag $name $h
     Front $h
     Unstick $name $h
+    Front $h
+    # (the empty part of the cover, where the buttons were, moves the window like the rest of the title bar)
+    $d = Dots $h; $f = Frame $h
+    $past = $d.yellow[0] + $inward * 40
+    $fromEdge = if ($left) { $past - $f.L } else { $f.Rt - $past }
+    Drag "$name by the cover" $h $fromEdge $left
+    Front $h
+    Unstick "$name by the cover" $h $fromEdge $left
+    Front $h
+    foreach ($spot in @(
+        @('between two circles', [int](($d.red[0] + $d.green[0]) / 2), $d.red[1]),
+        @('just under a circle', $d.green[0], ($d.green[1] + 11)))) {
+      $d = Dots $h
+      Check "$name is dragged $($spot[0])" (Pull $h $spot[1] $spot[2])
+      Front $h
+    }
+    $d = Dots $h
+    $was = [W]::IsZoomed($h)
+    DoubleClick ($d.yellow[0] + $inward * 40) $d.yellow[1]
+    Check "$name a double click on the cover's empty part maximises" ([W]::IsZoomed($h) -ne $was)
+    Start-Sleep 2; Front $h
+    $d = Dots $h
+    if ($d.yellow) { DoubleClick ($d.yellow[0] + $inward * 40) $d.yellow[1]; Check "$name a second double click puts it back" ([W]::IsZoomed($h) -eq $was) }
+    if ([W]::IsZoomed($h) -ne $was) { [void][W]::ShowWindow($h, 9) }
+    Edge $name $h
     Front $h
     # (the desktop is clicked, so the window is no longer the one in front and its title bar changes)
     [void][W]::SetCursorPos(6, $screen.Height - 80); [W]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); [W]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
