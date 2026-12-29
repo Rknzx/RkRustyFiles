@@ -454,9 +454,10 @@ public class Busy : Form {
   Check 'and they stay while it is busy' ($gone -eq 0)
   $n = Notepad 100 100 600 400
   Drag 'with a busy program about, notepad' $n.window
+  Stop-Process -Id $n.process.Id -Force; Start-Sleep 1
   [void][W]::MoveWindow($o, 200, 160, 620, 360, $true); Front $o
   foreach ($round in 1, 2) { Check "a busy window let go of in a hurry does not stay stuck to the mouse (round $round)" (Flick $o) }
-  Stop-Process -Id $p.Id, $n.process.Id -Force -ErrorAction SilentlyContinue; Start-Sleep 1
+  Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue; Start-Sleep 1
 }
 
 Section 'many windows coming and going' {
