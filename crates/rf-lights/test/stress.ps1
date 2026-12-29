@@ -256,9 +256,7 @@ Section 'pulled by the empty part of the cover' {
   foreach ($round in 1, 2, 3) {
     Front $o
     $at = Bare $o
-    $trace = Join-Path $env:TEMP 'trafficlights-trace.txt'; Remove-Item $trace -ErrorAction SilentlyContinue
     Check "it comes along (round $round)" (Pull $o $at[0] $at[1])
-    Write-Host "INFO trace at $($at -join ',') of $('{0:x}' -f [long]$o): $((Get-Content $trace -ErrorAction SilentlyContinue | Select-Object -First 25) -join ' | ')"
   }
   foreach ($round in 1, 2, 3) {
     [void][W]::MoveWindow($o, 100, 100, 600, 400, $true); Front $o

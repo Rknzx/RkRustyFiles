@@ -12,7 +12,7 @@ use windows::Win32::System::SystemServices::MK_LBUTTON;
 use windows::Win32::System::Threading::{AttachThreadInput, CreateMutexW, GetCurrentProcess, GetCurrentThreadId, OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, QueryFullProcessImageNameW, WaitForSingleObject};
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook};
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetProcessDpiAwarenessContext};
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, ReleaseCapture, SetCapture, VK_LBUTTON, VK_RBUTTON};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, GetKeyboardState, ReleaseCapture, SetCapture, SetKeyboardState, VK_LBUTTON, VK_RBUTTON};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, PCWSTR, w};
 
@@ -150,13 +150,6 @@ pub fn at_sign_in(on: bool) {
         }
     } else {
         let _ = key.remove_value(RUN_NAME);
-    }
-}
-
-pub fn trace(s: &str) {
-    use std::io::Write;
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(std::env::temp_dir().join("trafficlights-trace.txt")) {
-        let _ = writeln!(f, "{s}");
     }
 }
 
@@ -340,7 +333,6 @@ unsafe extern "system" fn light_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> L
                         Asked::Hold
                     }
                 };
-                if m != WM_MOUSEMOVE { trace(&format!("msg {m:#x} at {x},{y} on circle {} of {target:x}", under.is_some())); }
                 Some((HWND(target as *mut _), asked))
             });
             // (done with the covers let go of: these calls can send messages back here)
@@ -385,7 +377,6 @@ unsafe extern "system" fn light_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> L
 /// It does so only while the two share their input, so they share it until the button is let go.
 fn pull(target: HWND) {
     let_go();
-    trace("pull");
     // SAFETY: messages without pointers, and two threads' input joined and, by the timer below, parted again
     unsafe {
         // (a program that hangs would hold our input up with its own)
@@ -393,19 +384,20 @@ fn pull(target: HWND) {
             return;
         }
         let theirs = GetWindowThreadProcessId(target, None);
-        let joined = theirs != 0 && AttachThreadInput(GetCurrentThreadId(), theirs, true).as_bool();
-        trace(&format!("joined {joined} thread {theirs} mine {} front {:?} target {:?}", GetCurrentThreadId(), GetForegroundWindow().0, target.0));
-        if !joined {
+        if theirs == 0 || !AttachThreadInput(GetCurrentThreadId(), theirs, true).as_bool() {
             return;
         }
         SHARED.set(theirs);
         UP_SINCE.set(None);
         SetTimer(None, 0, 30, Some(released));
-        let front = SetForegroundWindow(target).as_bool();
-        let posted = PostMessageW(Some(target), WM_SYSCOMMAND, WPARAM((SC_MOVE | HTCAPTION) as usize), LPARAM(0));
-        let mut s = [0u8; 256];
-        let _ = windows::Win32::UI::Input::KeyboardAndMouse::GetKeyboardState(&mut s);
-        trace(&format!("front {front} posted {posted:?} async {} state {}", GetAsyncKeyState(VK_LBUTTON.0 as i32), s[1]));
+        let _ = SetForegroundWindow(target);
+        // (joining resets which keys are down, and Windows starts no move with the button up)
+        let mut keys = [0u8; 256];
+        if GetKeyboardState(&mut keys).is_ok() {
+            keys[VK_LBUTTON.0 as usize] |= 0x80;
+            let _ = SetKeyboardState(&keys);
+        }
+        let _ = PostMessageW(Some(target), WM_SYSCOMMAND, WPARAM((SC_MOVE | HTCAPTION) as usize), LPARAM(0));
     }
 }
 
@@ -434,7 +426,6 @@ unsafe extern "system" fn released(_: HWND, _: u32, timer: usize, _: u32) {
         let mut info = GUITHREADINFO { cbSize: size_of::<GUITHREADINFO>() as u32, ..Default::default() };
         let moving = GetGUIThreadInfo(theirs, &mut info).is_ok() && info.flags.0 & GUI_INMOVESIZE.0 != 0;
         // (a moment for a busy program to begin the move it was asked for; a move that never ends is given up on)
-        trace(&format!("up {}ms moving {moving} theirs {theirs}", up.elapsed().as_millis()));
         if theirs == 0 || up.elapsed() >= Duration::from_secs(2) || (!moving && up.elapsed() >= Duration::from_millis(150)) {
             let_go();
             let _ = KillTimer(None, timer);
@@ -479,9 +470,8 @@ unsafe extern "system" fn on_event(_: HWINEVENTHOOK, event: u32, h: HWND, object
         // (a browser switching tabs, or a program going to another page: the next look reads it)
         // SAFETY: a plain read
         EVENT_OBJECT_NAMECHANGE if unsafe { GetForegroundWindow() } == h => freshen_front(),
-        EVENT_SYSTEM_MOVESIZESTART => { trace(&format!("move started {:?}", h.0)); MOVING.set(h.0 as isize) }
+        EVENT_SYSTEM_MOVESIZESTART => MOVING.set(h.0 as isize),
         EVENT_SYSTEM_MOVESIZEEND => {
-            trace("move ended");
             MOVING.set(0);
             freshen();
             look();
