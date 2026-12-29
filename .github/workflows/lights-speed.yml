@@ -6,9 +6,9 @@ on:
   workflow_dispatch:
     inputs:
       what:
-        description: What to run. speed (measure against the released build), profile, use (ui-test.ps1), stress (stress.ps1) or tests (both)
+        description: What to run. speed (measure against the released build), profile, use (ui-test.ps1), stress (stress.ps1), tests (both) or lab (drag-lab.ps1, no build)
         type: choice
-        options: [speed, profile, use, stress, tests]
+        options: [speed, profile, use, stress, tests, lab]
         default: speed
 
 permissions:
@@ -107,3 +107,21 @@ jobs:
         shell: pwsh
         timeout-minutes: 25
         run: ./crates/rf-lights/test/stress.ps1 -Addon target/release/trafficlights.exe
+
+  # ways of starting another program's window moving, tried side by side (drag-lab.ps1)
+  lab:
+    if: inputs.what == 'lab'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Try the ways
+        shell: pwsh
+        timeout-minutes: 12
+        run: ./crates/rf-lights/test/drag-lab.ps1
