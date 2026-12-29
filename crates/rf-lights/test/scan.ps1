@@ -23,7 +23,7 @@ $driver = Start-Process pwsh -ArgumentList '-NoProfile', '-File', (Join-Path $PS
 Start-Sleep 40
 $ErrorActionPreference = 'Continue'
 # (the .cmd by name: PowerShell's own wrapper drops the `--`)
-fast-anything.cmd scan --details --timeout 420 -- cargo run --release -- --start
+fast-anything.cmd scan --details -- cargo run --release -- --start
 Write-Host "INFO scan ended with $LASTEXITCODE"
 New-Item -ItemType File $done | Out-Null
 if (-not $driver.WaitForExit(120000)) { $driver.Kill() }

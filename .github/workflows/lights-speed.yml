@@ -4,6 +4,11 @@ name: Traffic Lights speed
 
 on:
   workflow_dispatch:
+    inputs:
+      compare:
+        description: Compare with the released build (about a quarter of an hour), not only the profile
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -29,6 +34,7 @@ jobs:
           Invoke-WebRequest https://github.com/${{ github.repository }}/releases/download/addon-trafficlights-v0.2.3/trafficlights-0.2.3-x64.zip -OutFile before.zip
           Expand-Archive before.zip before
       - name: Measure
+        if: inputs.compare
         shell: pwsh
         timeout-minutes: 25
         run: ./crates/rf-lights/test/perf.ps1 -Before before/trafficlights.exe -After target/release/trafficlights.exe

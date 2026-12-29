@@ -80,7 +80,9 @@ $chrome = "$env:ProgramFiles/Google/Chrome/Application/chrome.exe"
 Start-Process $chrome -ArgumentList '--no-first-run', '--no-default-browser-check', "--user-data-dir=$env:TEMP/perf-chrome", '--window-position=20,40', '--window-size=800,500', 'about:blank'
 $opened += Start-Process powershell -ArgumentList '-NoProfile', '-File', $barScript -PassThru -RedirectStandardError $barScript.Replace('.ps1', '.err')
 Start-Sleep 12
-$script:bar = [W]::FindWindow([NullString]::Value, 'perf-bar')
+# (a first start on a new machine takes a while: it compiles the window's code)
+$wait = [Diagnostics.Stopwatch]::StartNew()
+do { $script:bar = [W]::FindWindow([NullString]::Value, 'perf-bar'); if ($script:bar -ne [IntPtr]::Zero) { break }; Start-Sleep 2 } while ($wait.Elapsed.TotalSeconds -lt 90)
 if ($script:bar -eq [IntPtr]::Zero) { Write-Host "INFO the colour window did not open: $(Get-Content -Raw $barScript.Replace('.ps1', '.err'))" }
 $notes = @(Get-Process notepad | Where-Object MainWindowHandle | ForEach-Object MainWindowHandle)
 $i = 0; foreach ($n in $notes) { [void][W]::MoveWindow($n, 80 + 60 * $i, 60 + 50 * $i, 520, 360, $true); $i++ }
