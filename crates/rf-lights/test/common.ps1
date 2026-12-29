@@ -140,7 +140,9 @@ function Pull($h, $x, $y) {
   $was = Rect $h; $zoomed = [W]::IsZoomed($h)
   MoveTo $x $y; Start-Sleep -Milliseconds 300
   [W]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 150
-  for ($i = 1; $i -le 12; $i++) { MoveTo ($x - $i * 6) ($y + $i * 7); Start-Sleep -Milliseconds 20 }
+  # (toward the middle of the screen: pulled into its side edge a window snaps there, and reads as not having moved)
+  $toward = if ($x -lt [System.Windows.Forms.Screen]::PrimaryScreen.Bounds.Width / 2) { 1 } else { -1 }
+  for ($i = 1; $i -le 12; $i++) { MoveTo ($x + $toward * $i * 6) ($y + $i * 7); Start-Sleep -Milliseconds 20 }
   [W]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 600
   $now = Rect $h
   $moved = [Math]::Abs($now.L - $was.L) -gt 30 -or [Math]::Abs($now.T - $was.T) -gt 30
@@ -270,7 +272,8 @@ function Try-Program($name, $process, $side, $h = [IntPtr]::Zero) {
         @('between two circles', [int](($d.red[0] + $d.green[0]) / 2), $d.red[1]),
         @('just under a circle', $d.green[0], ($d.green[1] + 11)),
         @('just past the last circle', ($d.yellow[0] + $inward * 9), $d.yellow[1]),
-        @('between the corner and the first circle', ($d.red[0] - $inward * 12), $d.red[1]))) {
+        # (10 px in from the corner: the outermost 8 are the window's resize border)
+        @('between the corner and the first circle', ($d.red[0] - $inward * 8), $d.red[1]))) {
       Front $h
       Check "$name is dragged $($spot[0])" (Pull $h $spot[1] $spot[2])
     }
