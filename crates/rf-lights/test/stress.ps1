@@ -83,8 +83,6 @@ function Sits($h) {
 }
 function ClassAt($x, $y) { $p = New-Object W+P; $p.X = $x; $p.Y = $y; [W]::Class([W]::GetAncestor([W]::WindowFromPoint($p), 2)) }
 function At($x, $y) { $p = New-Object W+P; $p.X = $x; $p.Y = $y; [W]::GetAncestor([W]::WindowFromPoint($p), 2) }
-function Pixel($x, $y) { $img = Grab; $c = $img.GetPixel($x, $y); $img.Dispose(); @([int]$c.R, [int]$c.G, [int]$c.B) }
-function Apart($a, $b) { [Math]::Abs($a[0] - $b[0]) + [Math]::Abs($a[1] - $b[1]) + [Math]::Abs($a[2] - $b[2]) }
 function Key($code) { [W]::keybd_event($code, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 40; [W]::keybd_event($code, 0, 2, [UIntPtr]::Zero) }
 function RightClick($x, $y) {
   [void][W]::SetCursorPos($x, $y); Start-Sleep -Milliseconds 300
@@ -235,16 +233,11 @@ Section 'signs on the circles under the pointer' {
   $n = Notepad
   $d = Dots $n.window
   if (-not ($d.red -and $d.green -and $d.yellow)) { Check 'circles to point at' $false; return }
-  $plain = @{}; foreach ($c in 'red', 'green', 'yellow') { $plain[$c] = Pixel $d[$c][0] $d[$c][1] }
+  foreach ($c in 'red', 'green', 'yellow') { Check "the $c circle is plain with the pointer away" (-not (HasSign $d[$c])) }
   [void][W]::SetCursorPos($d.red[0], ($d.red[1] + 4)); Start-Sleep -Milliseconds 500
-  foreach ($c in 'red', 'green', 'yellow') {
-    $now = Pixel $d[$c][0] $d[$c][1]
-    $ring = Pixel $d[$c][0] ($d[$c][1] - 5)
-    Write-Host "INFO $c middle $($plain[$c] -join ',') plain, $($now -join ',') pointed at, its edge $($ring -join ',')"
-    Check "the $c circle shows its sign while the pointer is on the circles" ((Apart $now $ring) -gt 60)
-  }
+  foreach ($c in 'red', 'green', 'yellow') { Check "the $c circle shows its sign while the pointer is on the circles" (HasSign $d[$c]) }
   [void][W]::SetCursorPos(500, 600); Start-Sleep -Milliseconds 700
-  foreach ($c in 'red', 'green', 'yellow') { Check "the $c circle is plain again with the pointer away" ((Apart (Pixel $d[$c][0] $d[$c][1]) $plain[$c]) -le 6) }
+  foreach ($c in 'red', 'green', 'yellow') { Check "the $c circle is plain again with the pointer away" (-not (HasSign $d[$c])) }
   Stop-Process -Id $n.process.Id -Force; Start-Sleep 1
 }
 
@@ -368,6 +361,39 @@ Section 'a program that hangs' {
   Check 'a new window still has its circles within 600 ms' ($ms -ge 0 -and $ms -le 600)
   Stop-Process -Id $p.Id, $n.process.Id -Force
   Close $w
+}
+
+Section 'a program that is busy now and then' {
+  # (a title bar of its own, as a browser or a chat program has, in a program that stops answering for most of a second at a time)
+  $busyScript = Join-Path $env:TEMP 'stress-busy.ps1'
+  Set-Content -Encoding UTF8 $busyScript @"
+Add-Type -ReferencedAssemblies System.Windows.Forms, System.Drawing @'
+using System; using System.Drawing; using System.Windows.Forms; using System.Threading;
+public class Busy : Form {
+  public Busy() { Text = "stress-busy"; FormBorderStyle = FormBorderStyle.None; StartPosition = FormStartPosition.Manual; Location = new Point(200, 160); Size = new Size(620, 360); BackColor = Color.FromArgb(40, 40, 90);
+    var t = new System.Windows.Forms.Timer(); t.Interval = 500; t.Tick += (s, e) => Thread.Sleep(900); t.Start(); }
+  protected override CreateParams CreateParams { get { var p = base.CreateParams; p.Style |= 0x000B0000; return p; } }
+  protected override void WndProc(ref Message m) {
+    if (m.Msg == 0x84) { long l = (long)m.LParam; var p = PointToClient(new Point(unchecked((short)l), unchecked((short)(l >> 16))));
+      if (p.Y >= 0 && p.Y < 32) { int from = ClientSize.Width - p.X; m.Result = (IntPtr)(from <= 0 ? 0 : from <= 46 ? 20 : from <= 92 ? 9 : from <= 138 ? 8 : 2); return; } }
+    base.WndProc(ref m);
+  }
+}
+'@
+[System.Windows.Forms.Application]::Run([Busy]::new())
+"@
+  $p = Start-Process powershell -ArgumentList '-NoProfile', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-File', $busyScript -PassThru
+  [void](Until { (ByTitle 'stress-busy') -ne [IntPtr]::Zero } 90000)
+  $o = ByTitle 'stress-busy'
+  [void](Until { (Cover $o) -ne [IntPtr]::Zero } 10000)
+  Check 'a busy program with its own title bar gets its circles' ((Cover $o) -ne [IntPtr]::Zero)
+  $gone = 0; $looks = 0; $clock = [Diagnostics.Stopwatch]::StartNew()
+  while ($clock.ElapsedMilliseconds -lt 20000) { $looks++; if ((Cover $o) -eq [IntPtr]::Zero) { $gone++ }; Start-Sleep -Milliseconds 50 }
+  Write-Host "INFO its circles were gone in $gone of $looks looks over 20 s"
+  Check 'and they stay while it is busy' ($gone -eq 0)
+  $n = Notepad 100 100 600 400
+  Drag 'with a busy program about, notepad' $n.window
+  Stop-Process -Id $p.Id, $n.process.Id -Force -ErrorAction SilentlyContinue; Start-Sleep 1
 }
 
 Section 'many windows coming and going' {

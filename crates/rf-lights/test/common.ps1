@@ -226,6 +226,14 @@ function Click($x, $y) {
   [W]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 80; [W]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
   Start-Sleep -Milliseconds 1500
 }
+function Pixel($x, $y) { $img = Grab; $c = $img.GetPixel($x, $y); $img.Dispose(); @([int]$c.R, [int]$c.G, [int]$c.B) }
+function Apart($a, $b) { [Math]::Abs($a[0] - $b[0]) + [Math]::Abs($a[1] - $b[1]) + [Math]::Abs($a[2] - $b[2]) }
+# whether something is drawn in the middle of a circle: a pixel there unlike the circle near its top
+function HasSign($at) {
+  $ring = Pixel $at[0] ($at[1] - 4)
+  foreach ($dx in -1, 0, 1) { foreach ($dy in -1, 0, 1) { if ((Apart (Pixel ($at[0] + $dx) ($at[1] + $dy)) $ring) -gt 60) { return $true } } }
+  $false
+}
 function Front($h) { if ([W]::IsIconic($h)) { [void][W]::ShowWindow($h, 9) }; [void][W]::SetForegroundWindow($h); Start-Sleep 3 }
 
 # one program: the circles stand in its corner, close together and in order; only they take a click; each does its job
@@ -260,6 +268,11 @@ function Try-Program($name, $process, $side, $h = [IntPtr]::Zero) {
     }
     Front $h
     $d = Dots $h
+    # (the pointer on the three: each shows its sign, as on the add-on's)
+    [void][W]::SetCursorPos($d.green[0], ($d.green[1] + 3)); Start-Sleep -Milliseconds 700
+    foreach ($c in 'red', 'green', 'yellow') { Check "$name the $c circle shows its sign while the pointer is on the circles" (HasSign $d[$c]) }
+    [void][W]::SetCursorPos(500, 600); Start-Sleep -Milliseconds 700
+    foreach ($c in 'red', 'green', 'yellow') { Check "$name the $c circle is plain with the pointer away" (-not (HasSign $d[$c])) }
   } else {
     Check "$name no line or box beside the circles" ((Seam $name $h) -eq 0)
     Drag $name $h
