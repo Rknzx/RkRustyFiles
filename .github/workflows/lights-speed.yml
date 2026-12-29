@@ -1,0 +1,43 @@
+# Run by hand: what Traffic Lights costs on a Windows desktop, this source against the released build, and where its time goes.
+# It publishes nothing.
+name: Traffic Lights speed
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  speed:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build
+        run: cargo build --locked --release -p rf-lights
+      - name: The released build to compare with
+        shell: pwsh
+        run: |
+          Invoke-WebRequest https://github.com/${{ github.repository }}/releases/download/addon-trafficlights-v0.2.3/trafficlights-0.2.3-x64.zip -OutFile before.zip
+          Expand-Archive before.zip before
+      - name: Measure
+        shell: pwsh
+        timeout-minutes: 25
+        run: ./crates/rf-lights/test/perf.ps1 -Before before/trafficlights.exe -After target/release/trafficlights.exe
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '26.15.1'
+      - name: Where the time goes
+        shell: pwsh
+        timeout-minutes: 20
+        run: |
+          npm install -g @el4cteo/fast-anything@4.0.1
+          ./crates/rf-lights/test/scan.ps1
