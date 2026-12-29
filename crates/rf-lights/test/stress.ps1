@@ -232,7 +232,13 @@ Section 'a menu on the right button' {
 }
 
 # the empty part of a window's cover: beside its circles, where Windows' own buttons were
-function Bare($h) { $d = Dots $h; @(($d.yellow[0] - 40), $d.yellow[1]) }
+function Bare($h) {
+  $clock = [Diagnostics.Stopwatch]::StartNew()
+  do { $d = Dots $h } while (-not $d.yellow -and $clock.ElapsedMilliseconds -lt 6000)
+  if (-not $d.yellow) { Picture "no-circles-$([long]$h)" $h; throw 'the window shows no circles' }
+  if ($clock.ElapsedMilliseconds -gt 2000) { Write-Host "INFO the circles were seen only after $($clock.ElapsedMilliseconds) ms" }
+  @(($d.yellow[0] - 40), $d.yellow[1])
+}
 # pressed there, moved and let go of at once, as a hurried hand does; then the mouse moves on with no button down
 function Flick($h) {
   $at = Bare $h
@@ -354,6 +360,8 @@ Section 'the Settings app' {
   if ($d.red -and $d.green -and $d.yellow) {
     Check 'no line or box beside them' ((Seam 'settings-app' $o) -eq 0)
     $f = Frame $o
+    $r = Rect $o
+    Write-Host "INFO Settings is $([W]::Class($o)) at $($r.L),$($r.T),$($r.Rt),$($r.B); its cover: $(Cover $o)"
     Check 'it is dragged from beside them' (Pull $o ($d.yellow[0] - 40) $d.yellow[1])
     Check 'and the circles are in its corner afterwards' (Sits $o)
     # (a Store app's window is moved by the add-on itself: a maximised one must come loose, and the top must maximise)
@@ -477,7 +485,8 @@ public class Busy : Form {
   Drag 'with a busy program about, notepad' $n.window
   Stop-Process -Id $n.process.Id -Force; Start-Sleep 1
   [void][W]::MoveWindow($o, 200, 160, 620, 360, $true); Front $o
-  foreach ($round in 1, 2) { Check "a busy window let go of in a hurry does not stay stuck to the mouse (round $round)" (Flick $o) }
+  # (each flick ends in a click elsewhere, which may bring another window over this one)
+  foreach ($round in 1, 2) { Front $o; Check "a busy window let go of in a hurry does not stay stuck to the mouse (round $round)" (Flick $o) }
   Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue; Start-Sleep 1
 }
 

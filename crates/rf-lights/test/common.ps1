@@ -121,7 +121,8 @@ function Seam($name, $h) {
   $inside = if ($left) { $r.Rt - 1 } else { $r.L }
   $outside = if ($left) { $r.Rt + 2 } else { $r.L - 3 }
   $img = Grab; $bad = @()
-  for ($y = $r.T; $y -lt $r.B; $y++) {
+  # (not the top row: nothing is painted there, so what differs along it is the window's own border)
+  for ($y = $r.T + 1; $y -lt $r.B; $y++) {
     $a = $img.GetPixel($inside, $y); $b = $img.GetPixel($outside, $y)
     if ([Math]::Abs($a.R - $b.R) + [Math]::Abs($a.G - $b.G) + [Math]::Abs($a.B - $b.B) -gt 9) { $bad += "$($y - $r.T)=$($a.R),$($a.G),$($a.B)/$($b.R),$($b.G),$($b.B)" }
   }
