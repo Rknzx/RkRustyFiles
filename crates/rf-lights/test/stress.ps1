@@ -355,6 +355,27 @@ Section 'the Settings app' {
     Check 'no line or box beside them' ((Seam 'settings-app' $o) -eq 0)
     $f = Frame $o
     Check 'it is dragged from beside them' (Pull $o ($d.yellow[0] - 40) $d.yellow[1])
+    Check 'and the circles are in its corner afterwards' (Sits $o)
+    # (a Store app's window is moved by the add-on itself: a maximised one must come loose, and the top must maximise)
+    Front $o; [void][W]::ShowWindow($o, 3); Start-Sleep 3
+    $at = Bare $o
+    MoveTo $at[0] $at[1]; Start-Sleep -Milliseconds 300
+    [W]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 150
+    foreach ($i in 1..30) { MoveTo ($at[0] - $i * 4) ($at[1] + $i * 6); Start-Sleep -Milliseconds 20 }
+    Start-Sleep -Milliseconds 500
+    $f = Frame $o; $in = ($at[0] - 120) -ge $f.L -and ($at[0] - 120) -le $f.Rt -and ($at[1] + 180 - $f.T) -le 40
+    [W]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep 2
+    Check 'maximised, it is pulled loose by the cover' (-not [W]::IsZoomed($o))
+    Check 'and stays under the pointer by its title bar' $in
+    $at = Bare $o
+    MoveTo $at[0] $at[1]; Start-Sleep -Milliseconds 300
+    [W]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 200
+    foreach ($i in 1..15) { MoveTo ($at[0] - $i * 3) ([int]($at[1] * (15 - $i) / 15)); Start-Sleep -Milliseconds 30 }
+    Start-Sleep -Milliseconds 700; [W]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep 2
+    Check 'pulled to the top of the screen it is maximised' ([W]::IsZoomed($o))
+    [void][W]::ShowWindow($o, 9); Start-Sleep 1
+    Front $o
+    Check 'let go of in a hurry, it does not stay stuck to the mouse' (Flick $o)
     Front $o; $d = Dots $o
     Click $d.yellow[0] $d.yellow[1]
     Check 'yellow minimises it' ([W]::IsIconic($o) -or -not [W]::IsWindowVisible($o) -or (Cover $o) -eq [IntPtr]::Zero)

@@ -109,6 +109,24 @@ struct Lights {
     seen: bool,
 }
 
+/// A window being pulled by the empty part of its cover.
+#[derive(Clone, Copy)]
+struct Drag {
+    target: isize,
+    /// The window's thread, whose input this one shares while Windows moves the window.
+    thread: u32,
+    timer: usize,
+    /// When the pull began, and where the pointer was then.
+    since: Instant,
+    at: POINT,
+    /// Windows has begun to move it.
+    started: bool,
+    /// Since when the button has been up.
+    up: Option<Instant>,
+    /// The window is moved from here: where the pointer holds it, from its corner.
+    carried: Option<POINT>,
+}
+
 thread_local! {
     static ALL: RefCell<HashMap<isize, Lights>> = RefCell::new(HashMap::new());
     /// The window its user is moving or resizing, or 0.
@@ -119,10 +137,7 @@ thread_local! {
     /// The file this program runs from, links followed, as it was at the start; and the newer version last started from here.
     static OWN: RefCell<PathBuf> = const { RefCell::new(PathBuf::new()) };
     static TRIED: RefCell<String> = const { RefCell::new(String::new()) };
-    /// The other program's thread this one shares its input with while its window is pulled, or 0.
-    static SHARED: Cell<u32> = const { Cell::new(0) };
-    /// Since when the button that pulled has been up.
-    static UP_SINCE: Cell<Option<Instant>> = const { Cell::new(None) };
+    static DRAG: Cell<Option<Drag>> = const { Cell::new(None) };
 }
 
 pub fn wide(s: &str) -> Vec<u16> {
@@ -376,20 +391,21 @@ unsafe extern "system" fn light_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> L
 /// Has Windows move another program's window from a press on ours, as it moves one pulled by its title bar (and snaps it).
 /// It does so only while the two share their input, so they share it until the button is let go.
 fn pull(target: HWND) {
-    let_go();
-    // SAFETY: messages without pointers, and two threads' input joined and, by the timer below, parted again
+    end_drag();
+    // SAFETY: messages without pointers, plain reads, and two threads' input joined and, by the timer below, parted again
     unsafe {
         // (a program that hangs would hold our input up with its own)
         if IsHungAppWindow(target).as_bool() {
             return;
         }
-        let theirs = GetWindowThreadProcessId(target, None);
-        if theirs == 0 || !AttachThreadInput(GetCurrentThreadId(), theirs, true).as_bool() {
+        let thread = GetWindowThreadProcessId(target, None);
+        if thread == 0 || !AttachThreadInput(GetCurrentThreadId(), thread, true).as_bool() {
             return;
         }
-        SHARED.set(theirs);
-        UP_SINCE.set(None);
-        SetTimer(None, 0, 30, Some(released));
+        let mut at = POINT::default();
+        let _ = GetCursorPos(&mut at);
+        let timer = SetTimer(None, 0, 10, Some(dragging));
+        DRAG.set(Some(Drag { target: target.0 as isize, thread, timer, since: Instant::now(), at, started: false, up: None, carried: None }));
         let _ = SetForegroundWindow(target);
         // (joining resets which keys are down, and Windows starts no move with the button up)
         let mut keys = [0u8; 256];
@@ -401,34 +417,86 @@ fn pull(target: HWND) {
     }
 }
 
-fn let_go() {
-    let theirs = SHARED.replace(0);
-    if theirs != 0 {
-        // SAFETY: undoes the joining above (a thread that has ended is simply refused)
-        let _ = unsafe { AttachThreadInput(GetCurrentThreadId(), theirs, false) };
+/// Parts the two inputs again (a thread that has ended is simply refused).
+fn part(thread: u32) {
+    // SAFETY: undoes the joining in `pull`
+    let _ = unsafe { AttachThreadInput(GetCurrentThreadId(), thread, false) };
+}
+
+fn end_drag() {
+    let Some(drag) = DRAG.take() else { return };
+    // SAFETY: our own timer
+    let _ = unsafe { KillTimer(None, drag.timer) };
+    if drag.carried.is_none() {
+        part(drag.thread);
     }
 }
 
-/// Parts the two inputs again once the button that pulls is up and the window's move has ended: parted any sooner, a window
-/// can miss the release and stay stuck to the mouse.
-unsafe extern "system" fn released(_: HWND, _: u32, timer: usize, _: u32) {
-    // SAFETY: plain reads (`info` states its own size), and the end of our own timer
+/// Follows a pull until the button is up and the window's move has ended: parted any sooner, a window can miss the release
+/// and stay stuck to the mouse.
+unsafe extern "system" fn dragging(_: HWND, _: u32, _: usize, _: u32) {
+    let Some(mut drag) = DRAG.get() else { return };
+    let target = HWND(drag.target as *mut _);
+    // SAFETY: plain reads (`info` states its own size), a message without pointers, and moves of the pulled window
     unsafe {
-        let theirs = SHARED.get();
         // (the physical button: a left-handed set-up has swapped them)
         let button = if GetSystemMetrics(SM_SWAPBUTTON) != 0 { VK_RBUTTON } else { VK_LBUTTON };
-        if theirs != 0 && GetAsyncKeyState(button.0 as i32) < 0 {
-            UP_SINCE.set(None);
-            return;
-        }
-        let up = UP_SINCE.get().unwrap_or_else(Instant::now);
-        UP_SINCE.set(Some(up));
+        let down = GetAsyncKeyState(button.0 as i32) < 0;
         let mut info = GUITHREADINFO { cbSize: size_of::<GUITHREADINFO>() as u32, ..Default::default() };
-        let moving = GetGUIThreadInfo(theirs, &mut info).is_ok() && info.flags.0 & GUI_INMOVESIZE.0 != 0;
-        // (a moment for a busy program to begin the move it was asked for; a move that never ends is given up on)
-        if theirs == 0 || up.elapsed() >= Duration::from_secs(2) || (!moving && up.elapsed() >= Duration::from_millis(150)) {
-            let_go();
-            let _ = KillTimer(None, timer);
+        let moving = drag.carried.is_none() && GetGUIThreadInfo(drag.thread, &mut info).is_ok() && info.flags.0 & GUI_INMOVESIZE.0 != 0;
+        drag.started |= moving || MOVING.get() == drag.target;
+        if let Some(grip) = drag.carried {
+            let mut pointer = POINT::default();
+            let _ = GetCursorPos(&mut pointer);
+            if !down {
+                drop_at(target, pointer);
+                return end_drag();
+            }
+            let _ = SetWindowPos(target, None, pointer.x - grip.x, pointer.y - grip.y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+        } else if down {
+            drag.up = None;
+            // (a Store app's window, Settings for one, takes no notice of being asked to move: it answers, and has begun no
+            // move. It is moved from here then)
+            if !drag.started && drag.since.elapsed() >= Duration::from_millis(80) && SendMessageTimeoutW(target, WM_NULL, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG, 5, None).0 != 0 {
+                part(drag.thread);
+                drag.carried = Some(grip_of(target, drag.at));
+            }
+        } else {
+            let up = *drag.up.get_or_insert_with(Instant::now);
+            // (a moment for a busy program to begin the move it was asked for; a move that never ends is given up on)
+            if up.elapsed() >= Duration::from_secs(2) || (!moving && up.elapsed() >= Duration::from_millis(150)) {
+                return end_drag();
+            }
+        }
+    }
+    DRAG.set(Some(drag));
+}
+
+/// Where a pointer at `at` holds a window we move ourselves; a maximised one is put back first, held at the same share of
+/// its width, as Windows does.
+fn grip_of(target: HWND, at: POINT) -> POINT {
+    let mut window = RECT::default();
+    let mut place = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+    // SAFETY: plain reads (`place` states its own size), and a request to restore
+    unsafe {
+        let _ = GetWindowRect(target, &mut window);
+        let mut x = at.x - window.left;
+        if IsZoomed(target).as_bool() && GetWindowPlacement(target, &mut place).is_ok() {
+            x = x * (place.rcNormalPosition.right - place.rcNormalPosition.left) / (window.right - window.left).max(1);
+            let _ = ShowWindowAsync(target, SW_RESTORE);
+        }
+        POINT { x, y: at.y - window.top }
+    }
+}
+
+/// A window we moved, let go of at the top of a screen, is maximised.
+fn drop_at(target: HWND, pointer: POINT) {
+    let mut screen = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+    // SAFETY: plain reads (`screen` states its own size), and a request to maximise
+    unsafe {
+        let at_top = GetMonitorInfoW(MonitorFromPoint(pointer, MONITOR_DEFAULTTONEAREST), &mut screen).as_bool() && pointer.y <= screen.rcMonitor.top + 1;
+        if at_top && GetWindowLongW(target, GWL_STYLE) as u32 & WS_MAXIMIZEBOX.0 != 0 {
+            let _ = ShowWindowAsync(target, SW_MAXIMIZE);
         }
     }
 }
