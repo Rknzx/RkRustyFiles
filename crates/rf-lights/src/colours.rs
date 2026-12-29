@@ -33,6 +33,26 @@ pub fn forget() {
     let _ = windows_registry::CURRENT_USER.remove_tree(KEY);
 }
 
+/// A circle the window has no use for, on a title bar of this colour.
+pub fn grey(bar: u32) -> u32 {
+    if light(bar) { 0x00cd_cdcd } else { 0x005a_5a5a }
+}
+
+/// The colour of the sign on a circle: a deep shade of the circle's own, or white on one that is nearly black.
+pub fn ink(circle: u32) -> u32 {
+    if light(circle) {
+        let part = |shift: u32| ((circle >> shift & 0xff) * 35 / 100) << shift;
+        part(16) | part(8) | part(0)
+    } else {
+        0x00ff_ffff
+    }
+}
+
+fn light(rgb: u32) -> bool {
+    let [r, g, b] = [16, 8, 0].map(|shift| rgb >> shift & 0xff);
+    r * 299 + g * 587 + b * 114 > 70_000
+}
+
 /// The colour of a circle under the pointer.
 pub fn darker(rgb: u32) -> u32 {
     let part = |shift: u32| ((rgb >> shift & 0xff) * 78 / 100) << shift;

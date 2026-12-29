@@ -1,13 +1,15 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::{DWMWA_CAPTION_BUTTON_BOUNDS, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::Security::{GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TokenIntegrityLevel};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::SystemServices::MK_LBUTTON;
-use windows::Win32::System::Threading::{CreateMutexW, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, QueryFullProcessImageNameW, WaitForSingleObject};
+use windows::Win32::System::Threading::{AttachThreadInput, CreateMutexW, GetCurrentProcess, GetCurrentThreadId, OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, QueryFullProcessImageNameW, WaitForSingleObject};
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook};
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetProcessDpiAwarenessContext};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, ReleaseCapture, SetCapture, VK_LBUTTON, VK_RBUTTON};
@@ -60,6 +62,8 @@ struct Spot {
     y: i32,
     /// How far from its middle it takes the pointer: the circle itself.
     reach: i32,
+    /// The window cannot do this (it may not be maximised, say): the circle is grey.
+    dead: bool,
 }
 
 /// What is drawn in an overlay: it is drawn again only when this changes.
@@ -71,6 +75,8 @@ struct Picture {
     colours: [u32; 3],
     /// The circle under the pointer.
     under: Option<usize>,
+    /// The pointer is on the circles or between them: they show their signs, as on a Mac.
+    signs: bool,
     /// Whether the cover reaches the window's left and right edge: the window's own outermost column is left to be seen there.
     edges: (bool, bool),
 }
@@ -83,13 +89,16 @@ struct Lights {
     /// Where the left button went down beside the circles (the overlay's own px): pulled from there, the window comes along.
     held: Option<(i32, i32)>,
     buttons: Vec<Button>,
+    /// Which of close, maximise and minimise the window does not offer.
+    dead: [bool; 3],
     asked: Instant,
     /// The visible window's size when it was asked, and the one the buttons are placed for now.
     asked_size: (i32, i32),
     size: (i32, i32),
-    /// The window's own size, and how far inside it the visible window lies (the resize borders are not drawn).
-    window: (i32, i32),
+    /// How far inside the window's own rectangle the visible window lies (the resize borders are not drawn), and whether it
+    /// was maximised and at what scale when that was so: the borders stay while those do.
     insets: RECT,
+    shape: (bool, i32),
     /// The title bar's colour row by row from its top (0x00RRGGBB), so that the program's own marks are covered.
     back: Vec<u32>,
     /// When the title bar's colour was last looked for.
@@ -107,6 +116,13 @@ thread_local! {
     static FRESH_UNTIL: Cell<Option<Instant>> = const { Cell::new(None) };
     static FRONT_FRESH_UNTIL: Cell<Option<Instant>> = const { Cell::new(None) };
     static COLOURS: Cell<[u32; 3]> = const { Cell::new(colours::DEFAULT) };
+    /// The file this program runs from, links followed, as it was at the start; and the newer version last started from here.
+    static OWN: RefCell<PathBuf> = const { RefCell::new(PathBuf::new()) };
+    static TRIED: RefCell<String> = const { RefCell::new(String::new()) };
+    /// The other program's thread this one shares its input with while its window is pulled, or 0.
+    static SHARED: Cell<u32> = const { Cell::new(0) };
+    /// Since when the button that pulled has been up.
+    static UP_SINCE: Cell<Option<Instant>> = const { Cell::new(None) };
 }
 
 pub fn wide(s: &str) -> Vec<u16> {
@@ -135,6 +151,28 @@ pub fn at_sign_in(on: bool) {
     } else {
         let _ = key.remove_value(RUN_NAME);
     }
+}
+
+/// The program of another version installed beside this one: rustyfiles updates an add-on while it runs.
+fn successor(own: &Path) -> Option<(String, PathBuf)> {
+    let install = own.parent()?.parent()?;
+    let text = std::fs::read_to_string(install.join("installed.json")).ok()?;
+    let version = text.split("\"version\"").nth(1)?.split('"').nth(1)?.to_string();
+    if version == env!("CARGO_PKG_VERSION") || !version.chars().all(|c| c.is_ascii_alphanumeric() || ".-+".contains(c)) {
+        return None;
+    }
+    let program = install.join(&version).join(own.file_name()?);
+    (std::fs::canonicalize(&program).ok()? != own).then_some((version, program))
+}
+
+/// Starts the newly installed version, which ends this one and takes its place. Once a version: one that fails is left be.
+fn hand_over() {
+    let Some((version, program)) = OWN.with_borrow(|own| successor(own)) else { return };
+    if TRIED.with_borrow(|tried| *tried == version) {
+        return;
+    }
+    TRIED.set(version);
+    let _ = std::process::Command::new(program).args(["--start", "--replace"]).spawn();
 }
 
 /// The version of the running copy (its hidden window is named after it; versions up to 0.1.6 named it nothing).
@@ -201,6 +239,10 @@ pub fn run() {
     // SAFETY: standard set-up of a hidden control window and its message loop, all on this thread
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        // (started by an older version that found this one installed)
+        if has("--replace") {
+            stop_running();
+        }
         let _one = CreateMutexW(None, false, w!("Local\\RustyfilesTrafficLights"));
         if GetLastError() == ERROR_ALREADY_EXISTS {
             return;
@@ -214,6 +256,10 @@ pub fn run() {
         let version = wide(env!("CARGO_PKG_VERSION"));
         let Ok(control) = CreateWindowExW(WS_EX_TOOLWINDOW, CONTROL, PCWSTR(version.as_ptr()), WS_POPUP, 0, 0, 0, 0, None, None, Some(module.into()), None) else { return };
         SetTimer(Some(control), 1, EVERY_MS, None);
+        SetTimer(Some(control), 2, 3000, None);
+        if let Ok(own) = std::env::current_exe().and_then(std::fs::canonicalize) {
+            OWN.set(own);
+        }
         for (first, last) in [
             (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND),
             (EVENT_SYSTEM_MOVESIZESTART, EVENT_SYSTEM_MOVESIZEEND),
@@ -241,13 +287,15 @@ enum Asked {
     /// Let go of without having pulled: as a click on a title bar, it brings the window forward.
     Clicked,
     LetGo,
+    /// The right button on the bare part: the window's own menu, there (the overlay's own px).
+    Menu(i32, i32),
 }
 
 unsafe extern "system" fn light_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     match m {
         // (the window the circles stand on keeps the keyboard)
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
-        WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_MOUSEMOVE | WM_LBUTTONUP => {
+        WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_MOUSEMOVE | WM_LBUTTONUP | WM_RBUTTONUP => {
             let (x, y) = (l.0 as i16 as i32, (l.0 >> 16) as i16 as i32);
             // SAFETY: plain reads of the system's measures
             let slack = unsafe { (GetSystemMetrics(SM_CXDRAG), GetSystemMetrics(SM_CYDRAG)) };
@@ -256,6 +304,8 @@ unsafe extern "system" fn light_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> L
                 let (&target, lights) = all.iter_mut().find(|(_, lights)| lights.overlay == h)?;
                 let under = spot_at(&lights.spots, x, y).map(|i| lights.spots[i].kind);
                 let asked = match m {
+                    WM_RBUTTONUP if under.is_some() => return None,
+                    WM_RBUTTONUP => Asked::Menu(x, y),
                     WM_MOUSEMOVE => {
                         let (from_x, from_y) = lights.held?;
                         if w.0 & MK_LBUTTON.0 as usize != 0 && (x - from_x).abs() < slack.0 && (y - from_y).abs() < slack.1 {
@@ -296,9 +346,7 @@ unsafe extern "system" fn light_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> L
                         }
                         Asked::Pull => {
                             let _ = ReleaseCapture();
-                            let _ = SetForegroundWindow(target);
-                            // (Windows moves it from here as it does a window pulled by its title bar)
-                            let _ = PostMessageW(Some(target), WM_SYSCOMMAND, WPARAM((SC_MOVE | HTCAPTION) as usize), LPARAM(0));
+                            pull(target);
                         }
                         Asked::Clicked => {
                             let _ = ReleaseCapture();
@@ -306,6 +354,14 @@ unsafe extern "system" fn light_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> L
                         }
                         Asked::LetGo => {
                             let _ = ReleaseCapture();
+                        }
+                        Asked::Menu(x, y) => {
+                            let mut at = POINT { x, y };
+                            let _ = ClientToScreen(h, &mut at);
+                            let _ = SetForegroundWindow(target);
+                            // (the message the taskbar sends to have a window show its own menu at a point)
+                            let at = LPARAM(((at.y as u16 as u32) << 16 | at.x as u16 as u32) as isize);
+                            let _ = PostMessageW(Some(target), 0x0313, WPARAM(0), at);
                         }
                     }
                 }
@@ -317,12 +373,66 @@ unsafe extern "system" fn light_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> L
     }
 }
 
+/// Has Windows move another program's window from a press on ours, as it moves one pulled by its title bar (and snaps it).
+/// It does so only while the two share their input, so they share it until the button is let go.
+fn pull(target: HWND) {
+    let_go();
+    // SAFETY: messages without pointers, and two threads' input joined and, by the timer below, parted again
+    unsafe {
+        // (a program that hangs would hold our input up with its own)
+        if IsHungAppWindow(target).as_bool() {
+            return;
+        }
+        let theirs = GetWindowThreadProcessId(target, None);
+        if theirs == 0 || !AttachThreadInput(GetCurrentThreadId(), theirs, true).as_bool() {
+            return;
+        }
+        SHARED.set(theirs);
+        UP_SINCE.set(None);
+        SetTimer(None, 0, 30, Some(released));
+        let _ = SetForegroundWindow(target);
+        let _ = PostMessageW(Some(target), WM_SYSCOMMAND, WPARAM((SC_MOVE | HTCAPTION) as usize), LPARAM(0));
+    }
+}
+
+fn let_go() {
+    let theirs = SHARED.replace(0);
+    if theirs != 0 {
+        // SAFETY: undoes the joining above (a thread that has ended is simply refused)
+        let _ = unsafe { AttachThreadInput(GetCurrentThreadId(), theirs, false) };
+    }
+}
+
+/// Parts the two inputs again once the button that pulls is up and the window's move has ended: parted any sooner, a window
+/// can miss the release and stay stuck to the mouse.
+unsafe extern "system" fn released(_: HWND, _: u32, timer: usize, _: u32) {
+    // SAFETY: plain reads (`info` states its own size), and the end of our own timer
+    unsafe {
+        let theirs = SHARED.get();
+        // (the physical button: a left-handed set-up has swapped them)
+        let button = if GetSystemMetrics(SM_SWAPBUTTON) != 0 { VK_RBUTTON } else { VK_LBUTTON };
+        if theirs != 0 && GetAsyncKeyState(button.0 as i32) < 0 {
+            UP_SINCE.set(None);
+            return;
+        }
+        let up = UP_SINCE.get().unwrap_or_else(Instant::now);
+        UP_SINCE.set(Some(up));
+        let mut info = GUITHREADINFO { cbSize: size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+        let moving = GetGUIThreadInfo(theirs, &mut info).is_ok() && info.flags.0 & GUI_INMOVESIZE.0 != 0;
+        // (a moment for a busy program to begin the move it was asked for; a move that never ends is given up on)
+        if theirs == 0 || up.elapsed() >= Duration::from_secs(2) || (!moving && up.elapsed() >= Duration::from_millis(150)) {
+            let_go();
+            let _ = KillTimer(None, timer);
+        }
+    }
+}
+
 unsafe extern "system" fn control_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     // SAFETY: our own window on this thread
     unsafe {
         match m {
             WM_TIMER => {
-                look();
+                if wp.0 == 2 { hand_over() } else { look() }
                 LRESULT(0)
             }
             // (a change of theme or of Windows' colours: title bars change theirs)
@@ -434,50 +544,64 @@ fn standard_title_bar(h: HWND, frame: RECT) -> bool {
     read && top.y - frame.top >= 24 * dpi / 96
 }
 
-/// Whether the window is one of rustyfiles' own, which draws the circles itself while this runs.
-fn is_rustyfiles(h: HWND) -> bool {
+/// How far Windows trusts a process (its integrity level); `None` when that cannot be read.
+fn level(process: HANDLE) -> Option<u32> {
+    let mut token = HANDLE::default();
+    // (a label and its identifier fit well inside this, at a pointer's alignment)
+    let mut buffer = [0u64; 16];
+    let mut length = 0;
+    // SAFETY: the buffer's size is passed with it, the identifier read lies inside it, and the token is closed again
+    unsafe {
+        OpenProcessToken(process, TOKEN_QUERY, &mut token).ok()?;
+        let read = GetTokenInformation(token, TokenIntegrityLevel, Some(buffer.as_mut_ptr().cast()), size_of_val(&buffer) as u32, &mut length);
+        let _ = CloseHandle(token);
+        read.ok()?;
+        let identifier = (*buffer.as_ptr().cast::<TOKEN_MANDATORY_LABEL>()).Label.Sid;
+        let last = u32::from(*GetSidSubAuthorityCount(identifier)).checked_sub(1)?;
+        Some(*GetSidSubAuthority(identifier, last))
+    }
+}
+
+/// Whether the window gets no circles from here: rustyfiles' own, which draws them itself while this runs, and one run as
+/// administrator while this program is not, which Windows lets nothing of ours reach (the circles over it would do nothing).
+fn left_alone(h: HWND) -> bool {
     let mut id = 0u32;
     let mut name = [0u16; 512];
     let mut len = name.len() as u32;
     // SAFETY: the buffer has the length the call is told; the handle is closed again
-    let read = unsafe {
+    unsafe {
         GetWindowThreadProcessId(h, Some(&mut id));
-        let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, id) else { return false };
+        let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, id) else { return true };
         let read = QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, windows::core::PWSTR(name.as_mut_ptr()), &mut len).is_ok();
+        let theirs = level(process);
         let _ = CloseHandle(process);
-        read
-    };
-    read && String::from_utf16_lossy(&name[..len as usize]).to_lowercase().ends_with("\\rustyfiles.exe")
+        let own = read && String::from_utf16_lossy(&name[..len as usize]).to_lowercase().ends_with("\\rustyfiles.exe");
+        own || level(GetCurrentProcess()).is_some_and(|ours| theirs.is_none_or(|theirs| theirs > ours))
+    }
 }
 
 /// The window's buttons as it tells them: looked for from the corner they usually stand in, then from the other one. A program in
-/// a right-to-left language may put them on the left without marking its window as such (Chrome does).
-fn ask_buttons(h: HWND, frame: RECT) -> Vec<Button> {
+/// a right-to-left language may put them on the left without marking its window as such (Chrome does). `None` when the window
+/// does not answer (busy for a moment, or hung): what it said before still holds.
+fn ask_buttons(h: HWND, frame: RECT) -> Option<Vec<Button>> {
     // SAFETY: a plain read
     let from_left = unsafe { GetWindowLongW(h, GWL_EXSTYLE) } as u32 & WS_EX_LAYOUTRTL.0 != 0;
-    let found = ask_from(h, frame, from_left);
-    if found.is_empty() { ask_from(h, frame, !from_left) } else { found }
+    let found = ask_from(h, frame, from_left)?;
+    if found.is_empty() { ask_from(h, frame, !from_left) } else { Some(found) }
 }
 
 /// Walks along the title bar from one corner and notes what the window answers.
-fn ask_from(h: HWND, frame: RECT, from_left: bool) -> Vec<Button> {
+fn ask_from(h: HWND, frame: RECT, from_left: bool) -> Option<Vec<Button>> {
     // SAFETY: plain reads of a window's state
     let dpi = unsafe { GetDpiForWindow(h) }.max(96) as i32;
     let px = |v: i32| v * dpi / 96;
     let y = frame.top + px(12);
     let step = px(3).max(2);
     let mut found: Vec<Button> = Vec::new();
-    let mut silent = 0;
     for i in 0..(px(200).min(frame.right - frame.left) / step) {
         let x = if from_left { frame.left + 2 + i * step } else { frame.right - 3 - i * step };
-        let Some(answer) = hit(h, x, y) else {
-            silent += 1;
-            if silent > 1 {
-                return Vec::new();
-            }
-            continue;
-        };
-        let Some(kind) = kind_of(answer) else { continue };
+        // (one silence ends the asking: each costs a wait, and what was heard so far may be half a button)
+        let Some(kind) = kind_of(hit(h, x, y)?) else { continue };
         let at = x - frame.left;
         match found.iter_mut().find(|b| b.kind == kind) {
             Some(b) => (b.left, b.right) = (b.left.min(at), b.right.max(at + step)),
@@ -487,16 +611,16 @@ fn ask_from(h: HWND, frame: RECT, from_left: bool) -> Vec<Button> {
     for b in &mut found {
         let x = frame.left + (b.left + b.right) / 2;
         let mut height = px(24);
-        while height < px(48) && hit(h, x, frame.top + height).and_then(kind_of) == Some(b.kind) {
+        while height < px(48) && kind_of(hit(h, x, frame.top + height)?) == Some(b.kind) {
             height += step;
         }
         // (back to the last row that is still the button: a step too far lay over what is under the title bar)
-        while height > px(24) && hit(h, x, frame.top + height - 1).and_then(kind_of) != Some(b.kind) {
+        while height > px(24) && kind_of(hit(h, x, frame.top + height - 1)?) != Some(b.kind) {
             height -= 1;
         }
         b.height = height;
     }
-    found
+    Some(found)
 }
 
 /// Where Windows itself says an ordinary title bar's buttons are, for a window that answered nothing.
@@ -599,7 +723,7 @@ fn spots_of(area: RECT, frame: RECT, buttons: &[Button], dpi: i32) -> Vec<Spot> 
         .map(|(i, kind)| {
             let from_edge = px(18) + i as i32 * px(20);
             let x = if at_left { frame.left + from_edge } else { frame.right - from_edge };
-            Spot { kind, x: x - area.left, y: frame.top + tall / 2 - area.top, reach: px(6) }
+            Spot { kind, x: x - area.left, y: frame.top + tall / 2 - area.top, reach: px(6), dead: false }
         })
         .collect()
 }
@@ -624,6 +748,29 @@ fn act(target: HWND, kind: Kind) {
     }
 }
 
+/// Which of close, maximise and minimise the window does not offer.
+fn not_offered(h: HWND) -> [bool; 3] {
+    // SAFETY: a plain read
+    let style = unsafe { GetWindowLongW(h, GWL_STYLE) } as u32;
+    [false, style & WS_MAXIMIZEBOX.0 == 0, style & WS_MINIMIZEBOX.0 == 0]
+}
+
+/// How much of a pixel, `dx` and `dy` from a circle's middle, its sign covers: a cross, a plus or a dash of thin strokes.
+fn sign(kind: Kind, dx: f32, dy: f32, scale: f32) -> f32 {
+    let strokes: &[[f32; 4]] = match kind {
+        Kind::Close => &[[-2.6, -2.6, 2.6, 2.6], [-2.6, 2.6, 2.6, -2.6]],
+        Kind::Maximise => &[[-3.2, 0.0, 3.2, 0.0], [0.0, -3.2, 0.0, 3.2]],
+        Kind::Minimise => &[[-3.2, 0.0, 3.2, 0.0]],
+    };
+    let away = strokes.iter().map(|s| {
+        let [ax, ay, bx, by] = s.map(|v| v * scale);
+        let (vx, vy) = (bx - ax, by - ay);
+        let along = (((dx - ax) * vx + (dy - ay) * vy) / (vx * vx + vy * vy)).clamp(0.0, 1.0);
+        ((dx - ax - along * vx).powi(2) + (dy - ay - along * vy).powi(2)).sqrt()
+    });
+    (0.75 * scale + 0.5 - away.fold(f32::MAX, f32::min)).clamp(0.0, 1.0)
+}
+
 /// Draws the circles into the overlay, over `area` (screen px), on the title bar's own colour.
 fn draw(overlay: HWND, area: RECT, picture: &Picture, dpi: i32) {
     let (w, h) = (area.right - area.left, area.bottom - area.top);
@@ -646,18 +793,27 @@ fn draw(overlay: HWND, area: RECT, picture: &Picture, dpi: i32) {
                     let mut rgb = [(back >> 16 & 0xff) as f32, (back >> 8 & 0xff) as f32, (back & 0xff) as f32];
                     for (i, b) in picture.spots.iter().enumerate() {
                         let (cx, cy) = (b.x as f32, b.y as f32);
-                        let distance = ((x as f32 + 0.5 - cx).powi(2) + (y as f32 + 0.5 - cy).powi(2)).sqrt();
-                        let cover = (radius + 0.5 - distance).clamp(0.0, 1.0);
+                        let (dx, dy) = (x as f32 + 0.5 - cx, y as f32 + 0.5 - cy);
+                        let cover = (radius + 0.5 - (dx * dx + dy * dy).sqrt()).clamp(0.0, 1.0);
                         if cover == 0.0 {
                             continue;
                         }
-                        let mut chosen = picture.colours[b.kind as usize];
-                        if picture.under == Some(i) {
+                        let mut chosen = if b.dead {
+                            colours::grey(picture.back.get(b.y.max(0) as usize).copied().unwrap_or(back))
+                        } else {
+                            picture.colours[b.kind as usize]
+                        };
+                        if picture.under == Some(i) && !b.dead {
                             chosen = colours::darker(chosen);
                         }
-                        let colour = [(chosen >> 16 & 0xff) as f32, (chosen >> 8 & 0xff) as f32, (chosen & 0xff) as f32];
-                        for k in 0..3 {
-                            rgb[k] += (colour[k] - rgb[k]) * cover;
+                        let mut blend = |colour: u32, cover: f32| {
+                            for (k, shift) in [16, 8, 0].into_iter().enumerate() {
+                                rgb[k] += ((colour >> shift & 0xff) as f32 - rgb[k]) * cover;
+                            }
+                        };
+                        blend(chosen, cover);
+                        if picture.signs && !b.dead {
+                            blend(colours::ink(picture.colours[b.kind as usize]), sign(b.kind, dx, dy, dpi as f32 / 96.0));
                         }
                     }
                     // (next to nothing is painted on the window's own border: it is seen, and the pointer is still taken)
@@ -713,9 +869,20 @@ fn paint(l: &mut Lights, area: RECT, frame: RECT, dpi: i32) {
     // SAFETY: plain read
     let _ = unsafe { GetCursorPos(&mut pointer) };
     l.spots = spots_of(area, frame, &l.buttons, dpi);
-    let under = spot_at(&l.spots, pointer.x - area.left, pointer.y - area.top);
+    for spot in &mut l.spots {
+        spot.dead = l.dead[spot.kind as usize];
+    }
+    let (x, y) = (pointer.x - area.left, pointer.y - area.top);
+    let under = spot_at(&l.spots, x, y);
+    // (on this cover, not on one that lies behind what the pointer is on)
+    let near = 10 * dpi / 96;
+    let among = l.spots.iter().map(|s| s.x).min().is_some_and(|low| x >= low - near)
+        && l.spots.iter().map(|s| s.x).max().is_some_and(|high| x <= high + near)
+        && l.spots.first().is_some_and(|s| (y - s.y).abs() <= near);
+    // SAFETY: a plain look-up of what is at a point
+    let signs = among && unsafe { WindowFromPoint(pointer) } == l.overlay;
     let edges = (area.left <= frame.left, area.right >= frame.right);
-    let picture = Picture { size: (area.right - area.left, area.bottom - area.top), spots: l.spots.clone(), back: l.back.clone(), colours: COLOURS.get(), under, edges };
+    let picture = Picture { size: (area.right - area.left, area.bottom - area.top), spots: l.spots.clone(), back: l.back.clone(), colours: COLOURS.get(), under, signs, edges };
     if l.drawn.as_ref() != Some(&picture) {
         draw(l.overlay, area, &picture, dpi);
         l.drawn = Some(picture);
@@ -754,16 +921,18 @@ fn follow(h: HWND) {
         if !read || unsafe { IsIconic(h) }.as_bool() {
             return;
         }
-        // (the window's own rectangle is the fresh one while it moves; a changed size changes the borders too)
-        let own = (window.right - window.left, window.bottom - window.top);
-        let frame = if own == l.window {
+        // (the window's own rectangle is the fresh one while it is moved or resized: what Windows says of the visible part can
+        // lag a step behind it, and the circles lagged with it. The borders between the two change with maximising and scale)
+        // SAFETY: a plain read
+        let shape = (unsafe { IsZoomed(h) }.as_bool(), dpi);
+        let frame = if shape == l.shape {
             RECT { left: window.left + l.insets.left, top: window.top + l.insets.top, right: window.right - l.insets.right, bottom: window.bottom - l.insets.bottom }
         } else {
             let Some(frame) = frame_of(h) else { return };
             let insets = RECT { left: frame.left - window.left, top: frame.top - window.top, right: window.right - frame.right, bottom: window.bottom - frame.bottom };
             // (kept for the next step of the move, unless the two were read on either side of it)
             if [insets.left, insets.top, insets.right, insets.bottom].iter().all(|v| (0..=16 * dpi / 96).contains(v)) {
-                (l.window, l.insets) = (own, insets);
+                (l.shape, l.insets) = (shape, insets);
             }
             frame
         };
@@ -846,34 +1015,44 @@ fn look() {
             let key = h.0 as isize;
             if may_ask > 0 && all.get(&key).is_none_or(|l| l.asked_size != size || l.asked.elapsed() >= ASK_AGAIN) {
                 may_ask -= 1;
-                let buttons = if is_rustyfiles(h) {
-                    Vec::new()
+                // (`None`: the window did not answer, and keeps the buttons it had)
+                let buttons = if left_alone(h) {
+                    Some(Vec::new())
                 } else {
                     // (where Windows draws the title bar, its word comes first: the window's own answers there are narrower than
                     // the buttons drawn, and the outermost one stayed in sight)
                     let mut buttons = if standard_title_bar(h, frame) { windows_buttons(h, frame) } else { Vec::new() };
+                    let mut answered = true;
                     if buttons.is_empty() {
-                        buttons = ask_buttons(h, frame);
+                        match ask_buttons(h, frame) {
+                            Some(found) => buttons = found,
+                            None => answered = false,
+                        }
                     }
                     if buttons.is_empty() {
                         buttons = windows_buttons(h, frame);
                     }
-                    buttons
+                    (answered || !buttons.is_empty()).then_some(buttons)
                 };
                 if let Some(l) = all.get_mut(&key) {
-                    (l.buttons, l.asked, l.asked_size, l.size) = (buttons, Instant::now(), size, size);
+                    (l.dead, l.asked, l.asked_size) = (not_offered(h), Instant::now(), size);
+                    // (kept ones are moved with the window's size by `resize` below)
+                    if let Some(buttons) = buttons {
+                        (l.buttons, l.size) = (buttons, size);
+                    }
                 } else {
+                    let buttons = buttons.unwrap_or_default();
                     let Some(overlay) = new_overlay() else { continue };
                     // SAFETY: a read of the system's window colour, for a title bar that has not been seen yet
                     let plain = unsafe { GetSysColor(COLOR_WINDOW) };
                     let plain = (plain & 0xff) << 16 | (plain & 0xff00) | (plain >> 16 & 0xff);
-                    all.insert(key, Lights { overlay, spots: Vec::new(), pressed: None, held: None, buttons, asked: Instant::now(), asked_size: size, size, window: (0, 0), insets, back: vec![plain], read: None, drawn: None, at: (0, 0), seen: true });
+                    all.insert(key, Lights { overlay, spots: Vec::new(), pressed: None, held: None, buttons, dead: not_offered(h), asked: Instant::now(), asked_size: size, size, insets, shape: (false, dpi), back: vec![plain], read: None, drawn: None, at: (0, 0), seen: true });
                 }
             }
             let Some(l) = all.get_mut(&key) else { continue };
             l.seen = true;
-            l.window = (window.right - window.left, window.bottom - window.top);
-            l.insets = insets;
+            // SAFETY: a plain read
+            (l.insets, l.shape) = (insets, (unsafe { IsZoomed(h) }.as_bool(), dpi));
             resize(l, size);
             let Some(area) = area_of(&l.buttons, frame, dpi) else {
                 // SAFETY: our own window

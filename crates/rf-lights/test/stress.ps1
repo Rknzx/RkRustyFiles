@@ -175,18 +175,19 @@ Section 'resizing and snapping' {
     $f = Frame $o
     $x = if ($edge -eq 'right') { $f.Rt + 2 } else { $f.L + 250 }
     $y = if ($edge -eq 'right') { $f.T + 200 } else { $f.T + 1 }
-    $cover = Cover $o; $behind = 0; $was = Rect $o
+    $cover = Cover $o; $behind = 0; $was = Rect $o; $c = Rect $cover; $dx = $c.Rt - $was.Rt; $dy = $c.T - $was.T; $off = @()
     MoveTo $x $y; Start-Sleep -Milliseconds 300
     [W]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 200
     foreach ($i in 1..25) {
       if ($edge -eq 'right') { MoveTo ($x + $i * 7) $y } else { MoveTo $x ($y - $i * 3) }
       Start-Sleep -Milliseconds 20
-      $f = Frame $o; $r = Rect $cover
-      if ([Math]::Abs($r.Rt - $f.Rt) -gt 2 -or [Math]::Abs($r.T - $f.T) -gt 2) { $behind++ }
+      # (against the window's own rectangle: what Windows says of the visible frame can itself lag while it is resized)
+      $w = Rect $o; $r = Rect $cover
+      if ([Math]::Abs($r.Rt - $w.Rt - $dx) -gt 2 -or [Math]::Abs($r.T - $w.T - $dy) -gt 2) { $behind++; $off += "$($r.Rt - $w.Rt - $dx),$($r.T - $w.T - $dy)" }
     }
     [W]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 700
     $now = Rect $o
-    Write-Host "INFO resized by the $edge edge to $($now.Rt - $now.L)x$($now.B - $now.T) from $($was.Rt - $was.L)x$($was.B - $was.T), cover behind in $behind of 25 looks"
+    Write-Host "INFO resized by the $edge edge to $($now.Rt - $now.L)x$($now.B - $now.T) from $($was.Rt - $was.L)x$($was.B - $was.T), cover behind in $behind of 25 looks $(($off | Select-Object -First 6) -join ' ')"
     Check "the window was resized by its $edge edge" ((($now.Rt - $now.L) - ($was.Rt - $was.L)) -gt 50 -or (($now.B - $now.T) - ($was.B - $was.T)) -gt 30)
     Check "the circles keep their corner while resized by the $edge edge" ($behind -le 2)
   }
@@ -226,6 +227,49 @@ Section 'a menu on the right button' {
   Check 'a right click beside the circles opens the window''s menu, as on its title bar' ($ms -ge 0)
   Key 0x1B; Start-Sleep 1
   Check 'and Esc puts it away' ((ByClass '#32768') -eq [IntPtr]::Zero)
+  Stop-Process -Id $n.process.Id -Force; Start-Sleep 1
+}
+
+# the empty part of a window's cover: beside its circles, where Windows' own buttons were
+function Bare($h) { $d = Dots $h; @(($d.yellow[0] - 40), $d.yellow[1]) }
+# pressed there, moved and let go of at once, as a hurried hand does; then the mouse moves on with no button down
+function Flick($h) {
+  $at = Bare $h
+  MoveTo $at[0] $at[1]; Start-Sleep -Milliseconds 300
+  [W]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero)
+  MoveTo ($at[0] - 20) ($at[1] + 20); MoveTo ($at[0] - 40) ($at[1] + 40)
+  [W]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
+  Start-Sleep -Milliseconds 1500
+  $let = Rect $h
+  foreach ($i in 1..15) { MoveTo ($at[0] + $i * 10) (300 + $i * 10); Start-Sleep -Milliseconds 30 }
+  Start-Sleep -Milliseconds 500
+  $now = Rect $h
+  # (a window stuck in a move follows the mouse; a click ends that, so the next check starts clean)
+  [void][W]::SetCursorPos(500, 650); [W]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); [W]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep 1
+  [Math]::Abs($now.L - $let.L) -le 2 -and [Math]::Abs($now.T - $let.T) -le 2
+}
+
+Section 'pulled by the empty part of the cover' {
+  $n = Notepad
+  $o = $n.window
+  foreach ($round in 1, 2, 3) {
+    Front $o
+    $at = Bare $o
+    Check "it comes along (round $round)" (Pull $o $at[0] $at[1])
+  }
+  foreach ($round in 1, 2, 3) {
+    [void][W]::MoveWindow($o, 100, 100, 600, 400, $true); Front $o
+    Check "let go of in a hurry, it does not stay stuck to the mouse (round $round)" (Flick $o)
+  }
+  [void][W]::MoveWindow($o, 100, 100, 600, 400, $true); Front $o
+  $at = Bare $o
+  MoveTo $at[0] $at[1]; Start-Sleep -Milliseconds 300
+  [W]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 150
+  foreach ($i in 1..15) { MoveTo ($at[0] - $i * 3) ([int]($at[1] * (15 - $i) / 15)); Start-Sleep -Milliseconds 30 }
+  Start-Sleep -Milliseconds 700; [W]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 1200
+  Check 'pulled to the top of the screen it is maximised, as by its title bar' ([W]::IsZoomed($o))
+  Check 'and the circles are in its corner' (Sits $o)
+  [void][W]::ShowWindow($o, 9); Start-Sleep 1
   Stop-Process -Id $n.process.Id -Force; Start-Sleep 1
 }
 
@@ -359,6 +403,20 @@ Section 'a program that hangs' {
   $ms = Until { Sits $o } 5000
   Write-Host "INFO with a hung program about, circles on a new window after $ms ms"
   Check 'a new window still has its circles within 600 ms' ($ms -ge 0 -and $ms -le 600)
+  # (pulling the hung window by its cover does nothing, and leaves the other circles working)
+  if ((Cover $w.window) -ne [IntPtr]::Zero) {
+    Front $w.window
+    $r = Rect (Cover $w.window); $was = Rect $w.window
+    MoveTo ($r.L + 8) ($r.T + 12); [W]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 100
+    foreach ($i in 1..10) { MoveTo ($r.L + 8 - $i * 8) ($r.T + 12 + $i * 8); Start-Sleep -Milliseconds 20 }
+    [W]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep 1
+  }
+  Front $o
+  $at = Bare $o
+  Check 'after a pull on a hung window, another window is still pulled by its cover' (Pull $o $at[0] $at[1])
+  Front $o; $d = Dots $o
+  Click $d.yellow[0] $d.yellow[1]
+  Check 'and its circles still work' ([W]::IsIconic($o))
   Stop-Process -Id $p.Id, $n.process.Id -Force
   Close $w
 }
@@ -393,6 +451,8 @@ public class Busy : Form {
   Check 'and they stay while it is busy' ($gone -eq 0)
   $n = Notepad 100 100 600 400
   Drag 'with a busy program about, notepad' $n.window
+  [void][W]::MoveWindow($o, 200, 160, 620, 360, $true); Front $o
+  foreach ($round in 1, 2) { Check "a busy window let go of in a hurry does not stay stuck to the mouse (round $round)" (Flick $o) }
   Stop-Process -Id $p.Id, $n.process.Id -Force -ErrorAction SilentlyContinue; Start-Sleep 1
 }
 

@@ -56,9 +56,15 @@ function Grab {
   $g = [System.Drawing.Graphics]::FromImage($img); $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size); $g.Dispose()
   $img
 }
-function Picture($name) {
+function Picture($name, $h = [IntPtr]::Zero) {
   $img = Grab
-  $top = $img.Clone((New-Object System.Drawing.Rectangle 0, 0, $img.Width, 90), $img.PixelFormat)
+  # (the top of the screen, or the top of one window)
+  $part = New-Object System.Drawing.Rectangle 0, 0, $img.Width, 90
+  if ($h -ne [IntPtr]::Zero) {
+    $f = Frame $h
+    $part = [System.Drawing.Rectangle]::Intersect((New-Object System.Drawing.Rectangle ($f.L - 10), ($f.T - 10), ($f.Rt - $f.L + 20), 90), (New-Object System.Drawing.Rectangle 0, 0, $img.Width, $img.Height))
+  }
+  $top = $img.Clone($part, $img.PixelFormat)
   $m = New-Object System.IO.MemoryStream
   $top.Save($m, [System.Drawing.Imaging.ImageFormat]::Png)
   Write-Host "PICTURE $name $([Convert]::ToBase64String($m.ToArray()))"
@@ -242,8 +248,10 @@ function Try-Program($name, $process, $side, $h = [IntPtr]::Zero) {
   if ($h -eq [IntPtr]::Zero) { Check "$name opened a window" $false; return }
   Front $h
   Write-Host ("INFO $name window style {0:X8} frame {1}" -f [W]::GetWindowLong($h, -16), ((Frame $h | ForEach-Object { "$($_.L),$($_.T),$($_.Rt),$($_.B)" })))
-  Picture $name
+  Picture $name $h
   $d = Dots $h
+  $f = Frame $h; $b = New-Object W+R; [void][W]::DwmGetWindowAttribute($h, 5, [ref]$b, 16); $w = Rect $h
+  Write-Host "INFO $name circles red $($d.red -join ','), green $($d.green -join ','), yellow $($d.yellow -join ','); Windows says its buttons are at $($b.L),$($b.T),$($b.Rt),$($b.B) of a window at $($w.L),$($w.T),$($w.Rt),$($w.B), extended style $('{0:X8}' -f [W]::GetWindowLong($h, -20))"
   $all = $d.red -and $d.yellow -and $d.green
   Check "$name shows three circles" $all
   if (-not $all) { return }

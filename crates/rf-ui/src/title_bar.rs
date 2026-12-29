@@ -58,6 +58,9 @@ pub struct TitleBar {
     pub dots: Option<Dots>,
 }
 
+/// What the three dots answer to as one: their signs show together.
+const DOTS: &str = "traffic-lights";
+
 /// A window button as one of the Traffic Lights add-on's dots. Only the dot itself is a button, everything round it moves the
 /// window; the sizes and colours are the ones the add-on draws over other programs' windows.
 fn dot(button: WindowButton, labels: Labels, maximized: bool, colours: Dots) -> Stateful<Div> {
@@ -70,9 +73,20 @@ fn dot(button: WindowButton, labels: Labels, maximized: bool, colours: Dots) -> 
     // (darker under the pointer, as the add-on draws it)
     let part = |shift: u32| ((fill >> shift & 0xff) * 78 / 100) << shift;
     let under = part(16) | part(8) | part(0);
-    let dot = div().id("dot").size(px(12.)).rounded_full().bg(rgb(fill))
+    // (the sign on the circle while the pointer is on the three, as on a Mac: a deep shade of the colour, or white on one that
+    // is nearly black, as the add-on has it)
+    let sign = match button {
+        WindowButton::Close => IconName::X,
+        WindowButton::Maximize => IconName::Plus,
+        WindowButton::Minimize => IconName::Minus,
+    };
+    let [r, g, b] = [16, 8, 0].map(|shift| fill >> shift & 0xff);
+    let shade = |shift: u32| ((fill >> shift & 0xff) * 35 / 100) << shift;
+    let ink = if r * 299 + g * 587 + b * 114 > 70_000 { shade(16) | shade(8) | shade(0) } else { 0x00ff_ffff };
+    let dot = h_flex().id("dot").size(px(12.)).justify_center().rounded_full().bg(rgb(fill))
         .hover(move |s| s.bg(rgb(under)))
-        .window_control_area(area);
+        .window_control_area(area)
+        .child(div().invisible().group_hover(DOTS, |s| s.visible()).child(Icon::new(sign).size(px(11.)).text_color(rgb(ink))));
     // (laid over the dot and painted after it: of the areas under the pointer Windows is told the first painted, so the dot stays
     // a button and the rest of its cell is title bar)
     let rest = div().absolute().top_0().left_0().size_full().window_control_area(WindowControlArea::Drag);
@@ -197,6 +211,10 @@ impl RenderOnce for TitleBar {
             // The tabs sit against the bottom stroke, even over a clear material.
             bar = bar.border_b(BORDER).border_color(transparent_black());
         }
+        let place = |bar: Stateful<Div>, group| match dots {
+            Some(_) => bar.child(h_flex().group(DOTS).h_full().flex_shrink_0().children(buttons(group))),
+            None => bar.children(buttons(group)),
+        };
         // Keep the empty leading strip draggable on Windows. Linux may put
         // controls before the drag area and traffic lights stay physically left.
         let mut start = caption::START;
@@ -211,7 +229,7 @@ impl RenderOnce for TitleBar {
             .pl(self.surface.drag_inset(start, window.is_fullscreen(), rem))
             .window_control_area(WindowControlArea::Drag);
         if let Some(layout) = layout {
-            bar = bar.children(buttons(layout.left));
+            bar = place(bar, layout.left);
         }
         #[cfg(target_os = "linux")]
         let drag = if layout.is_some() && controls.window_menu {
@@ -223,7 +241,7 @@ impl RenderOnce for TitleBar {
         let mut bar = movable(bar, window, cx);
         bar = bar.child(drag.child(self.content));
         if let Some(layout) = layout {
-            bar = bar.children(buttons(layout.right));
+            bar = place(bar, layout.right);
         }
         bar
     }
