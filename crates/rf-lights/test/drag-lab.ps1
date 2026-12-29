@@ -48,6 +48,16 @@ public class Lab : Form {
     if (Way == "syscommand") { SetForegroundWindow(Target); PostMessage(Target, 0x112, move, IntPtr.Zero); }
     else if (Way == "nclbuttondown") { SetForegroundWindow(Target); var p = Cursor.Position; PostMessage(Target, 0xA1, (IntPtr)2, (IntPtr)((p.Y << 16) | (p.X & 0xffff))); }
     else if (Way == "front-change") { SetForegroundWindow(Handle); SetForegroundWindow(Target); PostMessage(Target, 0x112, move, IntPtr.Zero); }
+    else if (Way.StartsWith("keys")) {
+      AttachThreadInput(ours, theirs, true); SetForegroundWindow(Target);
+      var s = new byte[256]; GetKeyboardState(s); s[1] |= 0x80; SetKeyboardState(s);
+      var p = Cursor.Position; var at = (IntPtr)((p.Y << 16) | (p.X & 0xffff));
+      if (Way == "keys-syscommand") PostMessage(Target, 0x112, move, IntPtr.Zero);
+      else if (Way == "keys-syscommand-at") PostMessage(Target, 0x112, move, at);
+      else if (Way == "keys-nclbuttondown") PostMessage(Target, 0xA1, (IntPtr)2, at);
+      else if (Way == "keys-keyboard") PostMessage(Target, 0x112, (IntPtr)0xF010, IntPtr.Zero);
+      var t = new Timer(); t.Interval = 30; t.Tick += (o, a) => { if (GetAsyncKeyState(1) < 0) return; t.Stop(); AttachThreadInput(ours, theirs, false); }; t.Start();
+    }
     else if (Way == "attach-held") {
       Say("attached: " + AttachThreadInput(ours, theirs, true));
       SetForegroundWindow(Target); PostMessage(Target, 0x112, move, IntPtr.Zero);
@@ -114,12 +124,44 @@ $right = {
   $menu = [W]::FindWindow('#32768', [NullString]::Value)
   "menu shown: $($menu -ne [IntPtr]::Zero -and [W]::IsWindowVisible($menu))"
 }
-foreach ($round in 1, 2, 3) {
-  Try-Way 'attach-held' "pull $round" {} $pull
-  Try-Way 'attach-held' "maximised $round" { [void][W]::ShowWindow($h, 3); Start-Sleep 2 } $pull
+Start-Process 'ms-settings:'; Start-Sleep 12
+Add-Type @'
+using System; using System.Collections.Generic; using System.Runtime.InteropServices; using System.Text;
+public static class More {
+  public delegate bool Each(IntPtr h, IntPtr l);
+  [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr h, Each f, IntPtr l);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder s, int n);
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint p);
+  [StructLayout(LayoutKind.Sequential)] struct Info { public int cb, flags; public IntPtr active, focus, capture, menu, move, caret; public int l, t, r, b; }
+  [DllImport("user32.dll")] static extern bool GetGUIThreadInfo(uint t, ref Info i);
+  public static string Children(IntPtr h) {
+    var all = new List<string>();
+    EnumChildWindows(h, (c, l) => { var s = new StringBuilder(100); GetClassName(c, s, 100); uint p; uint t = GetWindowThreadProcessId(c, out p); all.Add(s + " " + c + " process " + p + " thread " + t); return true; }, IntPtr.Zero);
+    uint pid; uint tid = GetWindowThreadProcessId(h, out pid);
+    return "frame process " + pid + " thread " + tid + "; " + string.Join("; ", all);
+  }
+  public static string State(IntPtr h) {
+    uint pid; var i = new Info(); i.cb = Marshal.SizeOf(typeof(Info));
+    if (!GetGUIThreadInfo(GetWindowThreadProcessId(h, out pid), ref i)) return "no info";
+    return "moving " + ((i.flags & 2) != 0) + " capture " + i.capture + " move " + i.move;
+  }
 }
-Try-Way 'attach-held' 'to the top' {} $toTop
-Try-Way 'menu-popup' 'right button' {} $right
-Try-Way 'menu-ncrbutton' 'right button' {} $right
-Try-Way 'menu-context' 'right button' {} $right
+'@
+$settings = [IntPtr]::Zero
+foreach ($o in [W]::Top()) { if ([W]::Class($o) -eq 'ApplicationFrameWindow' -and [W]::IsWindowVisible($o)) { $settings = $o } }
+Write-Host "INFO settings window $settings; $([More]::Children($settings))"
+$h = $settings
+$watch = {
+  param($x, $y, $was)
+  MoveTo $x $y; Start-Sleep -Milliseconds 300
+  [W]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 150
+  $seen = @()
+  for ($i = 1; $i -le 15; $i++) { MoveTo ($x + $i * 10) ($y + $i * 6); Start-Sleep -Milliseconds 30; if ($i % 5 -eq 0) { $seen += [More]::State($h) } }
+  [W]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 700
+  $now = Rect $h
+  "moved $($now.L - $was.L),$($now.T - $was.T) of 150,90; $($seen -join ' / ')"
+}
+foreach ($way in 'keys-syscommand', 'keys-syscommand-at', 'keys-nclbuttondown') {
+  foreach ($round in 1, 2) { Try-Way $way "settings $round" {} $watch }
+}
 Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue

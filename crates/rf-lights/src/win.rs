@@ -828,7 +828,8 @@ fn draw(overlay: HWND, area: RECT, picture: &Picture, dpi: i32) {
                         }
                     }
                     // (next to nothing is painted on the window's own border: it is seen, and the pointer is still taken)
-                    let border = picture.edges.0 && x < thin || picture.edges.1 && x >= w - thin;
+                    // (and its top row: Windows 11 draws the border see-through, so no colour of ours matches it along the way)
+                    let border = picture.edges.0 && x < thin || picture.edges.1 && x >= w - thin || y < thin;
                     pixels[(y * w + x) as usize] = if border { 0x0100_0000 } else { 0xff00_0000 | (rgb[0] as u32) << 16 | (rgb[1] as u32) << 8 | rgb[2] as u32 };
                 }
             }
