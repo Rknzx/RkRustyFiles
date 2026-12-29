@@ -58,8 +58,8 @@ pub struct TitleBar {
     pub dots: Option<Dots>,
 }
 
-/// A window button as one of the Traffic Lights add-on's dots. Only the dot itself answers the pointer; the sizes and colours
-/// are the ones the add-on draws over other programs' windows.
+/// A window button as one of the Traffic Lights add-on's dots. Only the dot itself is a button, everything round it moves the
+/// window; the sizes and colours are the ones the add-on draws over other programs' windows.
 fn dot(button: WindowButton, labels: Labels, maximized: bool, colours: Dots) -> Stateful<Div> {
     let (area, _, name) = labels.control(button, maximized);
     let fill = match button {
@@ -73,11 +73,15 @@ fn dot(button: WindowButton, labels: Labels, maximized: bool, colours: Dots) -> 
     let dot = div().id("dot").size(px(12.)).rounded_full().bg(rgb(fill))
         .hover(move |s| s.bg(rgb(under)))
         .window_control_area(area);
+    // (laid over the dot and painted after it: of the areas under the pointer Windows is told the first painted, so the dot stays
+    // a button and the rest of its cell is title bar)
+    let rest = div().absolute().top_0().left_0().size_full().window_control_area(WindowControlArea::Drag);
     let cell = h_flex().id(button.id()).role(Role::Button).aria_label(SharedString::new_static(name))
-        .w(px(20.)).h_full().flex_shrink_0().justify_center()
-        .child(dot);
+        .relative().w(px(20.)).h_full().flex_shrink_0().justify_center()
+        .child(dot)
+        .child(rest);
     // (the close dot's middle stands 18 px in from the window's corner; the row is mirrored as a whole from right to left)
-    if button == WindowButton::Close { cell.mr(px(8.)) } else { cell }
+    if button == WindowButton::Close { cell.w(px(28.)).pr(px(8.)) } else { cell }
 }
 
 const STANDARD: WindowButtonLayout = WindowButtonLayout {

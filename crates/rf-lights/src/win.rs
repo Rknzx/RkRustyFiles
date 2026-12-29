@@ -6,10 +6,11 @@ use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::{DWMWA_CAPTION_BUTTON_BOUNDS, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::SystemServices::MK_LBUTTON;
 use windows::Win32::System::Threading::{CreateMutexW, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, QueryFullProcessImageNameW, WaitForSingleObject};
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook};
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetProcessDpiAwarenessContext};
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, ReleaseCapture, SetCapture, VK_LBUTTON, VK_RBUTTON};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, PCWSTR, w};
 
@@ -70,6 +71,8 @@ struct Picture {
     colours: [u32; 3],
     /// The circle under the pointer.
     under: Option<usize>,
+    /// Whether the cover reaches the window's left and right edge: the window's own outermost column is left to be seen there.
+    edges: (bool, bool),
 }
 
 struct Lights {
@@ -77,6 +80,8 @@ struct Lights {
     spots: Vec<Spot>,
     /// The circle the left button went down on.
     pressed: Option<Kind>,
+    /// Where the left button went down beside the circles (the overlay's own px): pulled from there, the window comes along.
+    held: Option<(i32, i32)>,
     buttons: Vec<Button>,
     asked: Instant,
     /// The visible window's size when it was asked, and the one the buttons are placed for now.
@@ -203,7 +208,7 @@ pub fn run() {
         COLOURS.set(colours::load());
         let Ok(module) = GetModuleHandleW(None) else { return };
         for (name, procedure) in [(CONTROL, control_proc as unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT), (LIGHTS, light_proc)] {
-            let class = WNDCLASSEXW { cbSize: size_of::<WNDCLASSEXW>() as u32, lpfnWndProc: Some(procedure), hInstance: module.into(), lpszClassName: name, hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(), ..Default::default() };
+            let class = WNDCLASSEXW { cbSize: size_of::<WNDCLASSEXW>() as u32, style: CS_DBLCLKS, lpfnWndProc: Some(procedure), hInstance: module.into(), lpszClassName: name, hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(), ..Default::default() };
             RegisterClassExW(&class);
         }
         let version = wide(env!("CARGO_PKG_VERSION"));
@@ -226,26 +231,84 @@ pub fn run() {
     }
 }
 
+/// What a mouse message on a cover asks for.
+enum Asked {
+    /// A circle was pressed and let go of, or the bare part was pressed twice.
+    Do(Kind),
+    /// The bare part was pressed: the pointer is followed until it is let go of or pulls.
+    Hold,
+    Pull,
+    /// Let go of without having pulled: as a click on a title bar, it brings the window forward.
+    Clicked,
+    LetGo,
+}
+
 unsafe extern "system" fn light_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     match m {
         // (the window the circles stand on keeps the keyboard)
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
-        WM_LBUTTONDOWN | WM_LBUTTONUP => {
+        WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_MOUSEMOVE | WM_LBUTTONUP => {
             let (x, y) = (l.0 as i16 as i32, (l.0 >> 16) as i16 as i32);
-            let done = ALL.with(|all| {
+            // SAFETY: plain reads of the system's measures
+            let slack = unsafe { (GetSystemMetrics(SM_CXDRAG), GetSystemMetrics(SM_CYDRAG)) };
+            let asked = ALL.with(|all| {
                 let mut all = all.try_borrow_mut().ok()?;
                 let (&target, lights) = all.iter_mut().find(|(_, lights)| lights.overlay == h)?;
                 let under = spot_at(&lights.spots, x, y).map(|i| lights.spots[i].kind);
-                if m == WM_LBUTTONDOWN {
-                    lights.pressed = under;
-                    return None;
-                }
-                // (only a press and a release on the same circle count)
-                let pressed = lights.pressed.take();
-                under.filter(|k| Some(*k) == pressed).map(|k| (HWND(target as *mut _), k))
+                let asked = match m {
+                    WM_MOUSEMOVE => {
+                        let (from_x, from_y) = lights.held?;
+                        if w.0 & MK_LBUTTON.0 as usize != 0 && (x - from_x).abs() < slack.0 && (y - from_y).abs() < slack.1 {
+                            return None;
+                        }
+                        lights.held = None;
+                        if w.0 & MK_LBUTTON.0 as usize != 0 { Asked::Pull } else { Asked::LetGo }
+                    }
+                    WM_LBUTTONUP => {
+                        // (only a press and a release on the same circle count)
+                        let pressed = lights.pressed.take();
+                        match under.filter(|k| Some(*k) == pressed) {
+                            Some(kind) => Asked::Do(kind),
+                            None => lights.held.take().map(|_| Asked::Clicked)?,
+                        }
+                    }
+                    _ if under.is_some() => {
+                        lights.pressed = under;
+                        return None;
+                    }
+                    // (twice on a title bar maximises the window, or puts it back)
+                    WM_LBUTTONDBLCLK => Asked::Do(Kind::Maximise),
+                    _ => {
+                        lights.held = Some((x, y));
+                        Asked::Hold
+                    }
+                };
+                Some((HWND(target as *mut _), asked))
             });
-            if let Some((target, kind)) = done {
-                act(target, kind);
+            // (done with the covers let go of: these calls can send messages back here)
+            // SAFETY: our own window's hold on the mouse, and messages without pointers
+            if let Some((target, asked)) = asked {
+                unsafe {
+                    match asked {
+                        Asked::Do(kind) => act(target, kind),
+                        Asked::Hold => {
+                            SetCapture(h);
+                        }
+                        Asked::Pull => {
+                            let _ = ReleaseCapture();
+                            let _ = SetForegroundWindow(target);
+                            // (Windows moves it from here as it does a window pulled by its title bar)
+                            let _ = PostMessageW(Some(target), WM_SYSCOMMAND, WPARAM((SC_MOVE | HTCAPTION) as usize), LPARAM(0));
+                        }
+                        Asked::Clicked => {
+                            let _ = ReleaseCapture();
+                            let _ = SetForegroundWindow(target);
+                        }
+                        Asked::LetGo => {
+                            let _ = ReleaseCapture();
+                        }
+                    }
+                }
             }
             LRESULT(0)
         }
@@ -576,6 +639,7 @@ fn draw(overlay: HWND, area: RECT, picture: &Picture, dpi: i32) {
         if let Ok(bitmap) = CreateDIBSection(Some(screen), &info, DIB_RGB_COLORS, &mut bits, None, 0) {
             let pixels = std::slice::from_raw_parts_mut(bits.cast::<u32>(), (w * h) as usize);
             let radius = 6.0 * dpi as f32 / 96.0;
+            let thin = (dpi / 96).max(1);
             for y in 0..h {
                 let back = picture.back.get(y as usize).or(picture.back.last()).copied().unwrap_or(0x00ff_ffff);
                 for x in 0..w {
@@ -596,7 +660,9 @@ fn draw(overlay: HWND, area: RECT, picture: &Picture, dpi: i32) {
                             rgb[k] += (colour[k] - rgb[k]) * cover;
                         }
                     }
-                    pixels[(y * w + x) as usize] = 0xff00_0000 | (rgb[0] as u32) << 16 | (rgb[1] as u32) << 8 | rgb[2] as u32;
+                    // (next to nothing is painted on the window's own border: it is seen, and the pointer is still taken)
+                    let border = picture.edges.0 && x < thin || picture.edges.1 && x >= w - thin;
+                    pixels[(y * w + x) as usize] = if border { 0x0100_0000 } else { 0xff00_0000 | (rgb[0] as u32) << 16 | (rgb[1] as u32) << 8 | rgb[2] as u32 };
                 }
             }
             let before = SelectObject(dc, bitmap.into());
@@ -648,7 +714,8 @@ fn paint(l: &mut Lights, area: RECT, frame: RECT, dpi: i32) {
     let _ = unsafe { GetCursorPos(&mut pointer) };
     l.spots = spots_of(area, frame, &l.buttons, dpi);
     let under = spot_at(&l.spots, pointer.x - area.left, pointer.y - area.top);
-    let picture = Picture { size: (area.right - area.left, area.bottom - area.top), spots: l.spots.clone(), back: l.back.clone(), colours: COLOURS.get(), under };
+    let edges = (area.left <= frame.left, area.right >= frame.right);
+    let picture = Picture { size: (area.right - area.left, area.bottom - area.top), spots: l.spots.clone(), back: l.back.clone(), colours: COLOURS.get(), under, edges };
     if l.drawn.as_ref() != Some(&picture) {
         draw(l.overlay, area, &picture, dpi);
         l.drawn = Some(picture);
@@ -800,7 +867,7 @@ fn look() {
                     // SAFETY: a read of the system's window colour, for a title bar that has not been seen yet
                     let plain = unsafe { GetSysColor(COLOR_WINDOW) };
                     let plain = (plain & 0xff) << 16 | (plain & 0xff00) | (plain >> 16 & 0xff);
-                    all.insert(key, Lights { overlay, spots: Vec::new(), pressed: None, buttons, asked: Instant::now(), asked_size: size, size, window: (0, 0), insets, back: vec![plain], read: None, drawn: None, at: (0, 0), seen: true });
+                    all.insert(key, Lights { overlay, spots: Vec::new(), pressed: None, held: None, buttons, asked: Instant::now(), asked_size: size, size, window: (0, 0), insets, back: vec![plain], read: None, drawn: None, at: (0, 0), seen: true });
                 }
             }
             let Some(l) = all.get_mut(&key) else { continue };

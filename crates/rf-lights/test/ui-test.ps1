@@ -18,6 +18,7 @@ public static class W {
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out R r);
   [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr h, int x, int y, int w, int ht, bool r);
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr h, int i);
   [DllImport("user32.dll")] public static extern bool SystemParametersInfo(uint action, uint value, IntPtr data, uint how);
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
@@ -145,7 +146,11 @@ function DoubleClick($x, $y) {
 }
 # the window's outermost column beside the circles is as it is with the add-on off: a border down the window's edge runs on
 function Edge($name, $h) {
-  Front $h; [void][W]::SetCursorPos(500, 600); Start-Sleep 1
+  Front $h
+  # (away from the screen's edges, where a window shows its border)
+  $was = Rect $h; $zoomed = [W]::IsZoomed($h)
+  if ($zoomed) { [void][W]::ShowWindow($h, 9) }
+  [void][W]::MoveWindow($h, 100, 60, 700, 500, $true); [void][W]::SetCursorPos(500, 700); Start-Sleep 3
   $o = Cover $h
   if ($o -eq [IntPtr]::Zero) { Check "$name has a cover to look at" $false; return }
   $r = Rect $o; $f = Frame $h
@@ -155,10 +160,15 @@ function Edge($name, $h) {
   [void][W]::PostMessage([W]::FindWindow('rustyfiles.TrafficLights', [NullString]::Value), 0x10, [IntPtr]::Zero, [IntPtr]::Zero); Start-Sleep 2
   $without = @(& $column)
   $script:lights = Start-Process (Join-Path $dir 'trafficlights.exe') -ArgumentList '--start' -PassThru; Start-Sleep 4
-  $bad = @(0..($with.Count - 1) | Where-Object { $with[$_] -ne $without[$_] })
+  # (the column is painted next to clear, which can round a light colour down by one)
+  $channels = { param($c) 0, 2, 4 | ForEach-Object { [Convert]::ToInt32($c.Substring($_, 2), 16) } }
+  $bad = @(0..($with.Count - 1) | Where-Object { $a = @(& $channels $with[$_]); $b = @(& $channels $without[$_]); (0..2 | Where-Object { [Math]::Abs($a[$_] - $b[$_]) -gt 2 }).Count -gt 0 })
   $mid = [int]($with.Count / 2)
-  Write-Host "INFO $name outer column at x=$x, rows changed by the cover: $($bad.Count) of $($with.Count), middle row $($with[$mid]) with and $($without[$mid]) without, rows $(($bad | Select-Object -First 4 | ForEach-Object { "$_=$($with[$_])/$($without[$_])" }) -join ' ')"
+  Write-Host "INFO $name outer column at x=$x, rows changed by the cover: $($bad.Count) of $($with.Count), middle row $($with[$mid]) with and $($without[$mid]) without, rows $(($bad | ForEach-Object { "$_=$($with[$_])/$($without[$_])" }) -join ' ')"
+  Write-Host "INFO $name outer column without the add-on: $($without -join ' ')"
   Check "$name cover leaves the window's outer edge as it was" ($bad.Count -eq 0)
+  if ($zoomed) { [void][W]::ShowWindow($h, 3) } else { [void][W]::MoveWindow($h, $was.L, $was.T, $was.Rt - $was.L, $was.B - $was.T, $true) }
+  Start-Sleep 2
 }
 # the window is taken by its title bar and moved, and the cover is looked at right after each step
 function Drag($name, $h, $fromEdge = 0, $atLeft = $false) {
@@ -282,6 +292,11 @@ function Try-Program($name, $process, $side) {
     [void][W]::SetCursorPos(6, $screen.Height - 80); [W]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); [W]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
     Start-Sleep -Milliseconds 250
     Check "$name cover follows the title bar's colour at once" ((Seam "$name in the background" $h) -eq 0)
+    $d = Dots $h
+    if ($d.yellow) {
+      Click ($d.yellow[0] + $inward * 40) $d.yellow[1]
+      Check "$name a click on the cover's empty part brings the window forward" ([W]::GetForegroundWindow() -eq $h)
+    }
     Front $h
     $d = Dots $h
     if (-not ($d.red -and $d.yellow -and $d.green)) { Check "$name circles are still there after dragging" $false; return }
