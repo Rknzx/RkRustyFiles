@@ -153,6 +153,13 @@ pub fn at_sign_in(on: bool) {
     }
 }
 
+pub fn trace(s: &str) {
+    use std::io::Write;
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(std::env::temp_dir().join("trafficlights-trace.txt")) {
+        let _ = writeln!(f, "{s}");
+    }
+}
+
 /// The program of another version installed beside this one: rustyfiles updates an add-on while it runs.
 fn successor(own: &Path) -> Option<(String, PathBuf)> {
     let install = own.parent()?.parent()?;
@@ -333,6 +340,7 @@ unsafe extern "system" fn light_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> L
                         Asked::Hold
                     }
                 };
+                if m != WM_MOUSEMOVE { trace(&format!("msg {m:#x} at {x},{y} on circle {} of {target:x}", under.is_some())); }
                 Some((HWND(target as *mut _), asked))
             });
             // (done with the covers let go of: these calls can send messages back here)
@@ -377,6 +385,7 @@ unsafe extern "system" fn light_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> L
 /// It does so only while the two share their input, so they share it until the button is let go.
 fn pull(target: HWND) {
     let_go();
+    trace("pull");
     // SAFETY: messages without pointers, and two threads' input joined and, by the timer below, parted again
     unsafe {
         // (a program that hangs would hold our input up with its own)
@@ -384,14 +393,19 @@ fn pull(target: HWND) {
             return;
         }
         let theirs = GetWindowThreadProcessId(target, None);
-        if theirs == 0 || !AttachThreadInput(GetCurrentThreadId(), theirs, true).as_bool() {
+        let joined = theirs != 0 && AttachThreadInput(GetCurrentThreadId(), theirs, true).as_bool();
+        trace(&format!("joined {joined} thread {theirs} mine {} front {:?} target {:?}", GetCurrentThreadId(), GetForegroundWindow().0, target.0));
+        if !joined {
             return;
         }
         SHARED.set(theirs);
         UP_SINCE.set(None);
         SetTimer(None, 0, 30, Some(released));
-        let _ = SetForegroundWindow(target);
-        let _ = PostMessageW(Some(target), WM_SYSCOMMAND, WPARAM((SC_MOVE | HTCAPTION) as usize), LPARAM(0));
+        let front = SetForegroundWindow(target).as_bool();
+        let posted = PostMessageW(Some(target), WM_SYSCOMMAND, WPARAM((SC_MOVE | HTCAPTION) as usize), LPARAM(0));
+        let mut s = [0u8; 256];
+        let _ = windows::Win32::UI::Input::KeyboardAndMouse::GetKeyboardState(&mut s);
+        trace(&format!("front {front} posted {posted:?} async {} state {}", GetAsyncKeyState(VK_LBUTTON.0 as i32), s[1]));
     }
 }
 
@@ -420,6 +434,7 @@ unsafe extern "system" fn released(_: HWND, _: u32, timer: usize, _: u32) {
         let mut info = GUITHREADINFO { cbSize: size_of::<GUITHREADINFO>() as u32, ..Default::default() };
         let moving = GetGUIThreadInfo(theirs, &mut info).is_ok() && info.flags.0 & GUI_INMOVESIZE.0 != 0;
         // (a moment for a busy program to begin the move it was asked for; a move that never ends is given up on)
+        trace(&format!("up {}ms moving {moving} theirs {theirs}", up.elapsed().as_millis()));
         if theirs == 0 || up.elapsed() >= Duration::from_secs(2) || (!moving && up.elapsed() >= Duration::from_millis(150)) {
             let_go();
             let _ = KillTimer(None, timer);
@@ -464,8 +479,9 @@ unsafe extern "system" fn on_event(_: HWINEVENTHOOK, event: u32, h: HWND, object
         // (a browser switching tabs, or a program going to another page: the next look reads it)
         // SAFETY: a plain read
         EVENT_OBJECT_NAMECHANGE if unsafe { GetForegroundWindow() } == h => freshen_front(),
-        EVENT_SYSTEM_MOVESIZESTART => MOVING.set(h.0 as isize),
+        EVENT_SYSTEM_MOVESIZESTART => { trace(&format!("move started {:?}", h.0)); MOVING.set(h.0 as isize) }
         EVENT_SYSTEM_MOVESIZEEND => {
+            trace("move ended");
             MOVING.set(0);
             freshen();
             look();
@@ -630,6 +646,13 @@ fn windows_buttons(h: HWND, frame: RECT) -> Vec<Button> {
     let (style, read) = unsafe {
         (GetWindowLongW(h, GWL_STYLE) as u32, DwmGetWindowAttribute(h, DWMWA_CAPTION_BUTTON_BOUNDS, (&raw mut bounds).cast(), size_of::<RECT>() as u32).is_ok() && GetWindowRect(h, &mut window).is_ok())
     };
+    // SAFETY: a plain read
+    let from_left = unsafe { GetWindowLongW(h, GWL_EXSTYLE) } as u32 & WS_EX_LAYOUTRTL.0 != 0;
+    // (of a window laid out right to left Windows gives the place counted from the window's right edge)
+    if from_left {
+        let across = window.right - window.left;
+        (bounds.left, bounds.right) = (across - bounds.right, across - bounds.left);
+    }
     let wide = bounds.right - bounds.left;
     let tall = bounds.bottom - bounds.top;
     if !read || style & WS_CAPTION.0 != WS_CAPTION.0 || style & WS_SYSMENU.0 == 0 || wide <= 0 || tall <= 0 || wide > frame.right - frame.left {
@@ -637,8 +660,6 @@ fn windows_buttons(h: HWND, frame: RECT) -> Vec<Button> {
     }
     let left = window.left + bounds.left - frame.left;
     let height = (window.top + bounds.bottom - frame.top).max(tall);
-    // SAFETY: a plain read
-    let from_left = unsafe { GetWindowLongW(h, GWL_EXSTYLE) } as u32 & WS_EX_LAYOUTRTL.0 != 0;
     let mut kinds = if style & (WS_MINIMIZEBOX.0 | WS_MAXIMIZEBOX.0) == 0 { vec![Kind::Close] } else { vec![Kind::Minimise, Kind::Maximise, Kind::Close] };
     if from_left {
         kinds.reverse();

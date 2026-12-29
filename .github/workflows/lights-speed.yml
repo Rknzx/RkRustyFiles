@@ -10,6 +10,10 @@ on:
         type: choice
         options: [speed, profile, use, stress, tests, lab]
         default: speed
+      only:
+        description: With stress, run only the section whose name contains this
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -106,7 +110,9 @@ jobs:
       - name: Stress it
         shell: pwsh
         timeout-minutes: 25
-        run: ./crates/rf-lights/test/stress.ps1 -Addon target/release/trafficlights.exe
+        env:
+          ONLY: ${{ inputs.only }}
+        run: ./crates/rf-lights/test/stress.ps1 -Addon target/release/trafficlights.exe -Only $env:ONLY
 
   # ways of starting another program's window moving, tried side by side (drag-lab.ps1)
   lab:

@@ -1,7 +1,7 @@
 # Traffic Lights under what a person's day brings, on a real Windows desktop, and ui-test.ps1 does not: other programs (File
 # Explorer, the Settings app, a right-to-left window, a dialog, an administrator's window), windows over one another, opening,
 # restoring, resizing and snapping, a program that hangs, many windows coming and going, an update, and a bigger screen scale.
-param([string]$Addon = 'addon/trafficlights.exe')
+param([string]$Addon = 'addon/trafficlights.exe', [string]$Only = '')
 . "$PSScriptRoot/common.ps1"
 
 Add-Type @'
@@ -125,6 +125,7 @@ function Open-Form($title, $kind) {
 }
 function Close($it) { Stop-Process -Id $it.process.Id -Force -ErrorAction SilentlyContinue; Start-Sleep 1 }
 function Section($name, [scriptblock]$body) {
+  if ($Only -and $name -notlike "*$Only*") { return }
   Write-Host "SECTION $name"
   try { & $body } catch { Check "$name ran to its end ($($_.Exception.Message), line $($_.InvocationInfo.ScriptLineNumber))" $false }
   [W]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
@@ -255,7 +256,9 @@ Section 'pulled by the empty part of the cover' {
   foreach ($round in 1, 2, 3) {
     Front $o
     $at = Bare $o
+    $trace = Join-Path $env:TEMP 'trafficlights-trace.txt'; Remove-Item $trace -ErrorAction SilentlyContinue
     Check "it comes along (round $round)" (Pull $o $at[0] $at[1])
+    Write-Host "INFO trace at $($at -join ',') of $('{0:x}' -f [long]$o): $((Get-Content $trace -ErrorAction SilentlyContinue | Select-Object -First 25) -join ' | ')"
   }
   foreach ($round in 1, 2, 3) {
     [void][W]::MoveWindow($o, 100, 100, 600, 400, $true); Front $o
@@ -360,7 +363,9 @@ Section 'the Settings app' {
   }
   Get-Process SystemSettings -ErrorAction SilentlyContinue | Stop-Process -Force
   Start-Sleep 3
-  Check 'closed, no circles of it are left on the screen' (@([W]::Top() | Where-Object { [W]::Class($_) -eq 'rustyfiles.TrafficLight' -and [W]::IsWindowVisible($_) }).Count -le @([W]::Top() | Where-Object { [W]::IsWindowVisible($_) -and [W]::Class($_) -in 'CabinetWClass', 'Notepad', 'ConsoleWindowClass' }).Count)
+  $shown = @([W]::Top() | Where-Object { [W]::IsWindowVisible($_) -and -not [W]::IsIconic($_) -and [W]::Class($_) -ne 'rustyfiles.TrafficLight' } | ForEach-Object { $cloaked = 0; [void][W]::DwmGetWindowAttribute($_, 14, [ref]$cloaked, 4); if (-not $cloaked) { Frame $_ } })
+  $left = @([W]::Top() | Where-Object { [W]::Class($_) -eq 'rustyfiles.TrafficLight' -and [W]::IsWindowVisible($_) } | Where-Object { $r = Rect $_; -not ($shown | Where-Object { [Math]::Abs($_.T - $r.T) -le 2 -and $r.L -ge $_.L - 2 -and $r.Rt -le $_.Rt + 2 }) })
+  Check 'closed, no circles of it are left on the screen' ($left.Count -eq 0)
 }
 
 Section 'a window run as administrator' {
@@ -501,6 +506,8 @@ Section 'a bigger scale (150 %)' {
   if (-not [Display]::Set(1920, 1080)) { Write-Host 'INFO this screen offers no 1920x1080'; return }
   Start-Sleep 3
   [void][W]::SystemParametersInfo(0x009F, 2, [IntPtr]::Zero, 1); Start-Sleep 5
+  # (in the screen's own pixels from here: this test would be told scaled-down places and looked for circles in the wrong ones)
+  [void][W]::SetThreadDpiAwarenessContext([IntPtr](-4))
   $script:screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
   Stop-Lights; Start-Lights
   $n = Notepad 100 100 900 600
