@@ -18,6 +18,9 @@ public static class W {
   [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr h, int x, int y, int w, int ht, bool r);
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(P p);
+  [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
+  [StructLayout(LayoutKind.Sequential)] public struct Gui { public int size, flags; public IntPtr a, b, c, d, e, f; public int l, t, r, u; }
+  [DllImport("user32.dll")] public static extern bool GetGUIThreadInfo(int thread, ref Gui i);
   [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr h, uint what);
   [DllImport("user32.dll")] public static extern void keybd_event(byte key, byte scan, uint f, UIntPtr e);
   [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr h);
@@ -147,9 +150,13 @@ function Pull($h, $x, $y) {
   # (toward the middle of the screen: pulled into its side edge a window snaps there, and reads as not having moved)
   $toward = if ($x -lt [System.Windows.Forms.Screen]::PrimaryScreen.Bounds.Width / 2) { 1 } else { -1 }
   for ($i = 1; $i -le 12; $i++) { MoveTo ($x + $toward * $i * 6) ($y + $i * 7); Start-Sleep -Milliseconds 20 }
+  # (for the record, when a pull does not take: whether the window had begun to move by the time it was let go of)
+  $gui = New-Object W+Gui; $gui.size = [System.Runtime.InteropServices.Marshal]::SizeOf($gui); $id = 0
+  [void][W]::GetGUIThreadInfo([W]::GetWindowThreadProcessId($h, [ref]$id), [ref]$gui)
   [W]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 600
   $now = Rect $h
   $moved = [Math]::Abs($now.L - $was.L) -gt 30 -or [Math]::Abs($now.T - $was.T) -gt 30
+  if (-not $moved) { Write-Host "INFO a pull at $x,$y did not move the window: in a move when let go: $(($gui.flags -band 2) -ne 0), in front: $([W]::GetForegroundWindow() -eq $h)" }
   if ($zoomed) { [void][W]::ShowWindow($h, 3) } else { [void][W]::ShowWindow($h, 9); [void][W]::MoveWindow($h, $was.L, $was.T, $was.Rt - $was.L, $was.B - $was.T, $true) }
   Start-Sleep 2
   $moved
@@ -199,15 +206,15 @@ function Drag($name, $h, $fromEdge = 0, $atLeft = $false) {
   $dx = $c.L - $w.L; $dy = $c.T - $w.T
   MoveTo $x $y; Start-Sleep -Milliseconds 300
   [W]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 200
-  $behind = 0; $moves = 30
+  $behind = 0; $moves = 30; $when = @()
   for ($i = 1; $i -le $moves; $i++) {
     MoveTo ($x + $i * 8) ($y + $i * 4)
     Start-Sleep -Milliseconds 15
     $w = Rect $h; $c = Rect $o
-    if ([Math]::Abs($c.L - $w.L - $dx) -gt 2 -or [Math]::Abs($c.T - $w.T - $dy) -gt 2) { $behind++ }
+    if ([Math]::Abs($c.L - $w.L - $dx) -gt 2 -or [Math]::Abs($c.T - $w.T - $dy) -gt 2) { $behind++; $when += "$i by $($c.L - $w.L - $dx),$($c.T - $w.T - $dy)" }
   }
   [W]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 500
-  Write-Host "INFO $name dragged $($w.L - $was.L) px, cover behind in $behind of $moves looks"
+  Write-Host "INFO $name dragged $($w.L - $was.L) px, cover behind in $behind of $moves looks $(if ($behind) { "($($when -join '; '))" })"
   Check "$name window was dragged" (($w.L - $was.L) -gt 100)
   Check "$name cover stays with the window while dragged" ($behind -le 2)
   [void][W]::MoveWindow($h, $was.L, $was.T, $was.Rt - $was.L, $was.B - $was.T, $true); Start-Sleep 2
@@ -281,7 +288,18 @@ function Under($name, $h, $own = $false) {
   Check "$name (control) Windows' buttons are seen under the cover at rest" ($rest -gt 20)
   foreach ($case in @('dragged', 'resized')) {
     $f = Frame $h
-    if ($case -eq 'dragged') { Hold ([int](($f.L + $f.Rt) / 2)) ($f.T + 12) 8 4 } else { Hold ($f.Rt + 3) ($f.T + 200) 6 0 }
+    if ($case -eq 'dragged') { $at = @([int](($f.L + $f.Rt) / 2), ($f.T + 12), 8, 4) } else { $at = @(($f.Rt + 3), ($f.T + 200), 6, 0) }
+    Hold $at[0] $at[1] $at[2] $at[3]
+    $mid = Frame $h
+    if ($mid.L -eq $f.L -and $mid.Rt -eq $f.Rt) {
+      # (a made-up press is now and then not taken: what stood at the point is noted, and it is pressed once more)
+      LetGo
+      $p = New-Object W+P; $p.X = $at[0]; $p.Y = $at[1]; $top = [W]::GetAncestor([W]::WindowFromPoint($p), 2)
+      $code = [W]::SendMessage($h, 0x84, [IntPtr]::Zero, [IntPtr](($at[1] -shl 16) -bor $at[0]))
+      Write-Host "INFO $name not $case by the first press: at $($at[0]),$($at[1]) is $([W]::Class($top)), this window: $($top -eq $h), its hit code there: $code"
+      Start-Sleep 1; Front $h
+      Hold $at[0] $at[1] $at[2] $at[3]
+    }
     Picture "$tag-$case" $h
     if ($own) {
       $d = Dots $h

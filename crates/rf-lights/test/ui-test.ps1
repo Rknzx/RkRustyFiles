@@ -88,7 +88,11 @@ foreach ($lang in 'he', 'en-US') {
     $p = Frame $over[0]
     MoveTo ([int](($p.L + $p.Rt) / 2)) ([int](($p.T + $p.B) / 2)); Start-Sleep 2
     Picture "pip-$lang-$($kind[0])" $over[0]
-    Check "$lang picture-in-picture of a $($kind[0]) has nothing laid over it" ((Cover $over[0]) -eq [IntPtr]::Zero)
+    # (only what stands above it: the page's own window lies behind, with circles of its own)
+    $order = @([W]::Top())
+    $laid = @($order[0..([Array]::IndexOf($order, $over[0]))] | Where-Object { [W]::Class($_) -eq 'rustyfiles.TrafficLight' -and [W]::IsWindowVisible($_) } | ForEach-Object { Rect $_ } |
+      Where-Object { $_.Rt -gt $p.L -and $_.L -lt $p.Rt -and $_.B -gt $p.T -and $_.T -lt $p.T + 40 })
+    Check "$lang picture-in-picture of a $($kind[0]) has nothing laid over it" ($laid.Count -eq 0)
     [void][W]::PostMessage($over[0], 0x10, [IntPtr]::Zero, [IntPtr]::Zero); Start-Sleep 3
   }
   Stop-Process -Name chrome -Force -ErrorAction SilentlyContinue; Start-Sleep 3
