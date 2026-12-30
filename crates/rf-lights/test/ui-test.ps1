@@ -251,18 +251,28 @@ if ($r.red -and $r.green -and $r.yellow -and $n.red -and $n.green -and $n.yellow
 }
 Press $reset[0] $reset[1]; Start-Sleep 1
 
-# the pixels of a sign: what on the circle is not the circle's own colour, the pointer resting between two circles so that
-# all three show their signs and none is darkened
+# the pixels of a sign: what on the circle is nearer to the sign's ink than to the circle's colour (the colours are the usual
+# ones here), the pointer resting between two circles so that all three show their signs and none is darkened
 function Signs($d, $name, $h) {
   [void][W]::SetCursorPos([int](($d.red[0] + $d.green[0]) / 2), $d.red[1]); Start-Sleep -Milliseconds 900
   $img = Grab; $all = @{}
   foreach ($c in 'red', 'green', 'yellow') {
-    $ring = $img.GetPixel($d[$c][0], ($d[$c][1] - 5)); $ink = @()
-    for ($y = -4; $y -le 4; $y++) { for ($x = -4; $x -le 4; $x++) {
-      if ($x * $x + $y * $y -gt 20) { continue }
-      $p = $img.GetPixel(($d[$c][0] + $x), ($d[$c][1] + $y))
-      if ([Math]::Abs($p.R - $ring.R) + [Math]::Abs($p.G - $ring.G) + [Math]::Abs($p.B - $ring.B) -gt 60) { $ink += "$x,$y" }
-    } }
+    $want = $colours[$c]
+    $off = { param($x, $y) $p = $img.GetPixel($x, $y); [Math]::Abs($p.R - $want[0]) + [Math]::Abs($p.G - $want[1]) + [Math]::Abs($p.B - $want[2]) }
+    # (the circle's exact middle, from the pixels of its colour round where it was found)
+    $xs = @(); $ys = @()
+    foreach ($y in ($d[$c][1] - 8)..($d[$c][1] + 8)) { foreach ($x in ($d[$c][0] - 8)..($d[$c][0] + 8)) { if ((& $off $x $y) -le 6) { $xs += $x; $ys += $y } } }
+    $ink = @()
+    if ($xs.Count) {
+      $mx = $xs | Measure-Object -Minimum -Maximum; $my = $ys | Measure-Object -Minimum -Maximum
+      $cx = [int](($mx.Minimum + $mx.Maximum + 1) / 2); $cy = [int](($my.Minimum + $my.Maximum + 1) / 2)
+      # (the ink is 35 % of the colour: a pixel is the sign's when it has gone 0.42 of the way there)
+      $far = 0.42 * 0.65 * ($want[0] + $want[1] + $want[2])
+      foreach ($y in -5..4) { foreach ($x in -5..4) {
+        if (($x + 0.5) * ($x + 0.5) + ($y + 0.5) * ($y + 0.5) -gt 25) { continue }
+        if ((& $off ($cx + $x) ($cy + $y)) -gt $far) { $ink += "$x,$y" }
+      } }
+    }
     $all[$c] = $ink
   }
   $img.Dispose()
