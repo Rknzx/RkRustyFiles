@@ -158,6 +158,8 @@ pub struct Keys {
     pub autohide_windows: bool,
     pub autohide_search: bool,
     pub autohide_delay: u8,
+    /// The time limit on a dock that auto-hide has up (`Settings::dock_autohide_limit`).
+    pub autohide_limit: u8,
     pub autohide_slide: bool,
     pub start_main_only: bool,
     pub calendar_url: String,
@@ -387,6 +389,7 @@ impl Keys {
             autohide_windows: s.dock_autohide_windows,
             autohide_search: s.dock_autohide_search,
             autohide_delay: s.dock_autohide_delay,
+            autohide_limit: s.dock_autohide_limit,
             autohide_slide: s.dock_autohide_slide,
             start_main_only: s.dock_start_main_only,
             calendar_url: s.dock_calendar_url.clone(),
@@ -1001,6 +1004,7 @@ mod tests {
             |s| s.dock_places_main_only = true,
             |s| s.desktop_live_wallpaper = true,
             |s| s.dock_autohide_keep_room = true,
+            |s| s.dock_autohide_limit = 12,
             |s| s.dock_autohide_shown_on.push("screen".into()),
             // the pointer motion blur's helper runs in the dock's process while the Dock is on
             |s| s.cursor_blur = true,
