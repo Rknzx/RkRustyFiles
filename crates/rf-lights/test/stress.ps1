@@ -346,6 +346,56 @@ Section 'File Explorer' {
   Try-Program 'explorer' 'explorer' 'right' $o
 }
 
+# a window moved by the add-on itself or by Windows: pulled by the cover, a maximised one comes loose, and the top of the
+# screen maximises it
+function LooseAndTop($h) {
+  Front $h; [void][W]::ShowWindow($h, 3); Start-Sleep 3
+  $at = Bare $h
+  MoveTo $at[0] $at[1]; Start-Sleep -Milliseconds 300
+  [W]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 150
+  foreach ($i in 1..30) { MoveTo ($at[0] - $i * 4) ($at[1] + $i * 6); Start-Sleep -Milliseconds 20 }
+  Start-Sleep -Milliseconds 500
+  $f = Frame $h; $in = ($at[0] - 120) -ge $f.L -and ($at[0] - 120) -le $f.Rt -and ($at[1] + 180 - $f.T) -le 40
+  [W]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep 2
+  Check 'maximised, it is pulled loose by the cover' (-not [W]::IsZoomed($h))
+  Check 'and stays under the pointer by its title bar' $in
+  $at = Bare $h
+  MoveTo $at[0] $at[1]; Start-Sleep -Milliseconds 300
+  [W]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 200
+  foreach ($i in 1..15) { MoveTo ($at[0] - $i * 3) ([int]($at[1] * (15 - $i) / 15)); Start-Sleep -Milliseconds 30 }
+  Start-Sleep -Milliseconds 700; [W]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep 2
+  Check 'pulled to the top of the screen it is maximised' ([W]::IsZoomed($h))
+  [void][W]::ShowWindow($h, 9); Start-Sleep 1
+  Front $h
+  Check 'let go of in a hurry, it does not stay stuck to the mouse' (Flick $h)
+}
+
+Section 'a console window' {
+  # (the classic console, the usual one on Windows 10; its window's thread is not the program's own)
+  # (told from the test's own by being new: its title differs with the rights it runs under)
+  $consoles = { @([W]::Top() | Where-Object { [W]::Class($_) -eq 'ConsoleWindowClass' -and [W]::IsWindowVisible($_) }) }
+  $had = & $consoles
+  $p = Start-Process conhost.exe -ArgumentList 'cmd.exe', '/k', 'echo stress-console' -PassThru
+  $ms = Until { @(& $consoles | Where-Object { $had -notcontains $_ }).Count -gt 0 } 30000
+  Check 'a console window opens' ($ms -ge 0)
+  $o = @(& $consoles | Where-Object { $had -notcontains $_ })[0]
+  [void][W]::MoveWindow($o, 150, 120, 640, 420, $true)
+  [void](Until { (Cover $o) -ne [IntPtr]::Zero } 10000)
+  Front $o; $d = Dots $o
+  Write-Host "INFO console is $([W]::Class($o)): red $($d.red -join ','), yellow $($d.yellow -join ',')"
+  Picture 'console'
+  Check 'a console window has its three circles' ($d.red -and $d.green -and $d.yellow)
+  if ($d.red -and $d.green -and $d.yellow) {
+    Check 'it is dragged from beside them' (Pull $o ($d.yellow[0] - 40) $d.yellow[1])
+    Check 'and the circles are in its corner afterwards' (Sits $o)
+    LooseAndTop $o
+    Front $o; $d = Dots $o
+    Click $d.red[0] $d.red[1]
+    Check 'red closes it' ((Until { -not [W]::IsWindowVisible($o) } 10000) -ge 0)
+  }
+  Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue; Start-Sleep 1
+}
+
 Section 'the Settings app' {
   Start-Process 'ms-settings:'
   $ms = Until { (ByClass 'ApplicationFrameWindow') -ne [IntPtr]::Zero } 30000
@@ -364,26 +414,7 @@ Section 'the Settings app' {
     Write-Host "INFO Settings is $([W]::Class($o)) at $($r.L),$($r.T),$($r.Rt),$($r.B); its cover: $(Cover $o)"
     Check 'it is dragged from beside them' (Pull $o ($d.yellow[0] - 40) $d.yellow[1])
     Check 'and the circles are in its corner afterwards' (Sits $o)
-    # (a Store app's window is moved by the add-on itself: a maximised one must come loose, and the top must maximise)
-    Front $o; [void][W]::ShowWindow($o, 3); Start-Sleep 3
-    $at = Bare $o
-    MoveTo $at[0] $at[1]; Start-Sleep -Milliseconds 300
-    [W]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 150
-    foreach ($i in 1..30) { MoveTo ($at[0] - $i * 4) ($at[1] + $i * 6); Start-Sleep -Milliseconds 20 }
-    Start-Sleep -Milliseconds 500
-    $f = Frame $o; $in = ($at[0] - 120) -ge $f.L -and ($at[0] - 120) -le $f.Rt -and ($at[1] + 180 - $f.T) -le 40
-    [W]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep 2
-    Check 'maximised, it is pulled loose by the cover' (-not [W]::IsZoomed($o))
-    Check 'and stays under the pointer by its title bar' $in
-    $at = Bare $o
-    MoveTo $at[0] $at[1]; Start-Sleep -Milliseconds 300
-    [W]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 200
-    foreach ($i in 1..15) { MoveTo ($at[0] - $i * 3) ([int]($at[1] * (15 - $i) / 15)); Start-Sleep -Milliseconds 30 }
-    Start-Sleep -Milliseconds 700; [W]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep 2
-    Check 'pulled to the top of the screen it is maximised' ([W]::IsZoomed($o))
-    [void][W]::ShowWindow($o, 9); Start-Sleep 1
-    Front $o
-    Check 'let go of in a hurry, it does not stay stuck to the mouse' (Flick $o)
+    LooseAndTop $o
     Front $o; $d = Dots $o
     Click $d.yellow[0] $d.yellow[1]
     Check 'yellow minimises it' ([W]::IsIconic($o) -or -not [W]::IsWindowVisible($o) -or (Cover $o) -eq [IntPtr]::Zero)

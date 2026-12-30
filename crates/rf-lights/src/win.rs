@@ -392,7 +392,7 @@ unsafe extern "system" fn light_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> L
 
 /// Has Windows move another program's window from a press on ours, as it moves one pulled by its title bar (and snaps it).
 /// It does so only while the two share their input, so they share it until the button is let go. A Store app's window
-/// (Settings for one) takes no notice of being asked, so it is moved from here.
+/// (Settings for one) takes no notice of being asked, and some windows' input cannot be shared: those are moved from here.
 fn pull(target: HWND) {
     end_drag();
     // SAFETY: messages without pointers, plain reads, and two threads' input joined and, by the timer below, parted again
@@ -405,16 +405,17 @@ fn pull(target: HWND) {
         let mut name = [0u16; 32];
         let n = GetClassNameW(target, &mut name).max(0) as usize;
         let store = w!("ApplicationFrameWindow").as_wide() == &name[..n];
-        if thread == 0 || (!store && !AttachThreadInput(GetCurrentThreadId(), thread, true).as_bool()) {
+        if thread == 0 {
             return;
         }
+        let joined = !store && AttachThreadInput(GetCurrentThreadId(), thread, true).as_bool();
         let mut at = POINT::default();
         let _ = GetCursorPos(&mut at);
         let _ = SetForegroundWindow(target);
         let timer = SetTimer(None, 0, 10, Some(dragging));
-        let carried = store.then(|| grip_of(target, at));
+        let carried = (!joined).then(|| grip_of(target, at));
         DRAG.set(Some(Drag { target: target.0 as isize, thread, timer, since: Instant::now(), at, started: false, up: None, carried, sent: at }));
-        if store {
+        if !joined {
             return;
         }
         // (joining resets which keys are down, and Windows starts no move with the button up)
