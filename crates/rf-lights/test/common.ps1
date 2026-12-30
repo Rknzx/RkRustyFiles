@@ -239,12 +239,15 @@ function Unstick($name, $h, $fromEdge = 0, $atLeft = $false) {
   [void][W]::MoveWindow($h, $was.L, $was.T, $was.Rt - $was.L, $was.B - $was.T, $true); Start-Sleep 2
 }
 # where Windows draws its title bar buttons: the pixels there unlike the bare bar beside them (`$b`: DWM's word of the place,
-# from the window's own left top)
-function Marks($h, $b) {
+# from the left top of the window when it was `$wide` px wide: the buttons stay with the right edge). `$upTo` ends the look
+# short of that screen column.
+function Marks($h, $b, $wide, $upTo = 0) {
   $w = Rect $h; $img = Grab; $n = 0
-  $bar = $img.GetPixel(($w.L + $b.L - 12), ($w.T + [int](($b.T + $b.B) / 2)))
+  $left = $w.Rt - $wide + $b.L; $right = $w.Rt - $wide + $b.Rt - 4
+  if ($upTo) { $right = [Math]::Min($right, $upTo) }
+  $bar = $img.GetPixel(($left - 12), ($w.T + [int](($b.T + $b.B) / 2)))
   for ($y = $w.T + $b.T + 4; $y -lt $w.T + $b.B - 4; $y++) {
-    for ($x = $w.L + $b.L + 4; $x -lt $w.L + $b.Rt - 4; $x++) {
+    for ($x = $left + 4; $x -lt $right; $x++) {
       $p = $img.GetPixel($x, $y)
       if (([Math]::Abs($p.R - $bar.R) + [Math]::Abs($p.G - $bar.G) + [Math]::Abs($p.B - $bar.B)) -gt 90) { $n++ }
     }
@@ -261,16 +264,18 @@ function Hold($x, $y, $dx, $dy) {
   Start-Sleep -Milliseconds 500
 }
 function LetGo { [W]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 700 }
-# what lies under the circles while a window is dragged or resized: the cover is taken away mid-move and the place looked at
-function Under($name, $h) {
+# what lies under the circles while a window is dragged or resized: the cover is taken away mid-move and the place looked at.
+# (`$own`: the program draws its buttons itself, which cannot be switched off: its cover must then stay whole instead)
+function Under($name, $h, $own = $false) {
   Front $h
   [void][W]::MoveWindow($h, 100, 80, 700, 420, $true); [void][W]::SetCursorPos(500, 700); Start-Sleep 2
   $b = New-Object W+R; [void][W]::DwmGetWindowAttribute($h, 5, [ref]$b, 16)
   $o = Cover $h
   if ($o -eq [IntPtr]::Zero) { Check "$name has a cover to look under" $false; return }
   $tag = $name -replace ' ', '-'
+  $wide = (Rect $h).Rt - (Rect $h).L
   [void][W]::ShowWindow($o, 0); Start-Sleep -Milliseconds 500
-  $rest = Marks $h $b
+  $rest = Marks $h $b $wide
   [void][W]::ShowWindow($o, 4); Start-Sleep 1
   Write-Host "INFO $name at rest, under the cover: $rest marks"
   Check "$name (control) Windows' buttons are seen under the cover at rest" ($rest -gt 20)
@@ -278,21 +283,33 @@ function Under($name, $h) {
     $f = Frame $h
     if ($case -eq 'dragged') { Hold ([int](($f.L + $f.Rt) / 2)) ($f.T + 12) 8 4 } else { Hold ($f.Rt + 3) ($f.T + 200) 6 0 }
     Picture "$tag-$case" $h
-    [void][W]::ShowWindow($o, 0); Start-Sleep -Milliseconds 500
-    $held = Marks $h $b
-    Picture "$tag-$case-no-cover" $h
-    [void][W]::ShowWindow($o, 4); Start-Sleep -Milliseconds 200
+    if ($own) {
+      $d = Dots $h
+      $seen = if ($d.yellow) { Marks $h $b $wide ($d.yellow[0] - 12) } else { -1 }
+      $whole = Whole $h
+    } else {
+      [void][W]::ShowWindow($o, 0); Start-Sleep -Milliseconds 500
+      $held = Marks $h $b $wide
+      Picture "$tag-$case-no-cover" $h
+      [void][W]::ShowWindow($o, 4); Start-Sleep -Milliseconds 200
+    }
     LetGo
     $now = Frame $h
-    Write-Host "INFO $name held while $case, under the cover: $held marks; the window went from $($f.L),$($f.T),$($f.Rt) to $($now.L),$($now.T),$($now.Rt)"
     Check "$name was $case" (($now.L -ne $f.L) -or ($now.Rt -ne $f.Rt))
-    Check "$name has no old button under the circles while $case" ($held -eq 0)
+    if ($own) {
+      Write-Host "INFO $name held while $case, beside the circles: $seen marks"
+      Check "$name keeps a whole cover over its own buttons while $case" ($whole -and $seen -eq 0)
+    } else {
+      Write-Host "INFO $name held while $case, under the cover: $held marks; the window went from $($f.L),$($f.T),$($f.Rt) to $($now.L),$($now.T),$($now.Rt)"
+      Check "$name has no old button under the circles while $case" ($held -eq 0)
+    }
     Check "$name has its buttons back after being $case" (Whole $h)
     Start-Sleep 1
   }
   [void][W]::ShowWindow($o, 0); [void][W]::SetCursorPos(500, 700); Start-Sleep -Milliseconds 500
-  $after = Marks $h $b
+  $after = Marks $h $b $wide
   [void][W]::ShowWindow($o, 4); Start-Sleep 1
+  Write-Host "INFO $name after both, under the cover: $after marks"
   Check "$name draws Windows' buttons again under the cover" ($after -gt 20)
 }
 function Click($x, $y) {
@@ -352,7 +369,8 @@ function Try-Program($name, $process, $side, $h = [IntPtr]::Zero) {
     foreach ($c in 'red', 'green', 'yellow') { Check "$name the $c circle is plain with the pointer away" (-not (HasSign $d[$c])) }
   } else {
     Check "$name no line or box beside the circles" ((Seam $name $h) -eq 0)
-    if ($process -in 'notepad', 'explorer') { Under $name $h; Front $h }
+    # (Windows 11's File Explorer draws its own buttons)
+    if ($process -in 'notepad', 'explorer') { Under $name $h ($process -eq 'explorer' -and [Environment]::OSVersion.Version.Build -ge 22000); Front $h }
     Drag $name $h
     Front $h
     Unstick $name $h

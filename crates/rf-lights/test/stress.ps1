@@ -522,14 +522,17 @@ Section 'a program that hangs' {
 }
 
 Section 'a program that is busy now and then' {
-  # (a title bar of its own, as a browser or a chat program has, in a program that stops answering for most of a second at a time)
+  # (a title bar of its own, as a browser or a chat program has, in a program that stops answering for most of a second at a time,
+  # from a few seconds after it opens: the add-on reads a program's buttons while it answers)
   $busyScript = Join-Path $env:TEMP 'stress-busy.ps1'
   Set-Content -Encoding UTF8 $busyScript @"
 Add-Type -ReferencedAssemblies System.Windows.Forms, System.Drawing @'
 using System; using System.Drawing; using System.Windows.Forms; using System.Threading;
 public class Busy : Form {
   public Busy() { Text = "stress-busy"; FormBorderStyle = FormBorderStyle.None; StartPosition = FormStartPosition.Manual; Location = new Point(200, 160); Size = new Size(620, 360); BackColor = Color.FromArgb(40, 40, 90);
-    var t = new System.Windows.Forms.Timer(); t.Interval = 500; t.Tick += (s, e) => Thread.Sleep(900); t.Start(); }
+    var t = new System.Windows.Forms.Timer(); t.Interval = 500; t.Tick += (s, e) => Thread.Sleep(900);
+    var first = new System.Windows.Forms.Timer(); first.Interval = 3000; first.Tick += (s, e) => { first.Stop(); t.Start(); };
+    Shown += (s, e) => first.Start(); }
   protected override CreateParams CreateParams { get { var p = base.CreateParams; p.Style |= 0x000B0000; return p; } }
   protected override void WndProc(ref Message m) {
     if (m.Msg == 0x84) { long l = (long)m.LParam; var p = PointToClient(new Point(unchecked((short)l), unchecked((short)(l >> 16))));

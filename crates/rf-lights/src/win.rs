@@ -929,6 +929,11 @@ fn agreed(columns: &[u32]) -> u32 {
     }
 }
 
+/// How many rows or columns of a window's edge its own border takes: a pixel at 100 %, two at 150 %.
+fn border_of(dpi: i32) -> i32 {
+    (dpi + 95) / 96
+}
+
 /// The circles for a set of buttons, side by side, in the places Windows has them: close at the window's outer corner (red),
 /// then size (green), then hide (yellow), whichever side the program has its buttons on. They stand a gap apart, closer where
 /// the buttons they cover leave less room, each at its own height. `area` is what the overlay covers (screen px).
@@ -949,7 +954,7 @@ fn spots_of(area: RECT, frame: RECT, buttons: &[Button], dpi: i32, look: &Look) 
             let x = if at_left { frame.left + from_edge } else { frame.right - from_edge };
             // (moved up or down by its own height, but never out of the cover, whose top row is left unpainted)
             let middle = frame.top + tall / 2 - area.top;
-            let (highest, lowest) = (px(6) + 1, area.bottom - area.top - px(6));
+            let (highest, lowest) = (px(6) + border_of(dpi), area.bottom - area.top - px(6));
             let y = (middle - px(look.lift[kind as usize])).clamp(highest.min(middle), lowest.max(middle));
             Spot { kind, x: x - area.left, y, reach: px(6), dead: false }
         })
@@ -998,7 +1003,7 @@ fn draw(overlay: HWND, area: RECT, picture: &Picture, dpi: i32) {
         if let Ok(bitmap) = CreateDIBSection(Some(screen), &info, DIB_RGB_COLORS, &mut bits, None, 0) {
             let pixels = std::slice::from_raw_parts_mut(bits.cast::<u32>(), (w * h) as usize);
             let radius = 6.0 * dpi as f32 / 96.0;
-            let thin = (dpi / 96).max(1);
+            let thin = border_of(dpi);
             for y in 0..h {
                 let back = picture.back.get(y as usize).or(picture.back.last()).copied().unwrap_or(0x00ff_ffff);
                 for x in 0..w {

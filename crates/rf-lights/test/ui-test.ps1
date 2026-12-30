@@ -87,10 +87,8 @@ foreach ($lang in 'he', 'en-US') {
     if ($over.Count -ne 1) { continue }
     $p = Frame $over[0]
     MoveTo ([int](($p.L + $p.Rt) / 2)) ([int](($p.T + $p.B) / 2)); Start-Sleep 2
-    $mine = @([W]::Top() | Where-Object { [W]::Class($_) -eq 'rustyfiles.TrafficLight' -and [W]::IsWindowVisible($_) } | ForEach-Object { Rect $_ } |
-      Where-Object { $_.Rt -gt $p.L -and $_.L -lt $p.Rt -and $_.T -ge $p.T - 2 -and $_.T -lt $p.T + 8 })
     Picture "pip-$lang-$($kind[0])" $over[0]
-    Check "$lang picture-in-picture of a $($kind[0]) has nothing laid over it" ($mine.Count -eq 0)
+    Check "$lang picture-in-picture of a $($kind[0]) has nothing laid over it" ((Cover $over[0]) -eq [IntPtr]::Zero)
     [void][W]::PostMessage($over[0], 0x10, [IntPtr]::Zero, [IntPtr]::Zero); Start-Sleep 3
   }
   Stop-Process -Name chrome -Force -ErrorAction SilentlyContinue; Start-Sleep 3
@@ -385,7 +383,10 @@ if ($n.red -and $n.green -and $n.yellow -and $r.red -and $r.green -and $r.yellow
   Front (Settings)
   foreach ($i in 1..3) { Higher 0 }
   foreach ($i in 1..10) { Lower 2 }
-  Check 'the chosen heights are kept' ((Chosen 'CloseLift') -eq 3 -and (Chosen 'MaximiseLift') -eq 0 -and (Chosen 'MinimiseLift') -eq -8)
+  # (PowerShell reads a number below nothing back from the registry as a very large one)
+  $kept = @('CloseLift', 'MaximiseLift', 'MinimiseLift' | ForEach-Object { $v = [long](Chosen $_); if ($v -gt 2147483647) { $v - 4294967296 } else { $v } })
+  Write-Host "INFO heights kept: $($kept -join ', ')"
+  Check 'the chosen heights are kept' (($kept -join ',') -eq '3,0,-8')
   Shot 'window-heights'
   foreach ($where in @(@('another program', $note), @('rustyfiles', $rusty))) {
     Front $where[1]; $d = Dots $where[1]
