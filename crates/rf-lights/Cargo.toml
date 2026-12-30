@@ -2,7 +2,7 @@
 name = "rf-lights"
 description = "The Traffic Lights add-on: red, yellow and green circles over every window's close, minimise and maximise buttons"
 # (its own version: the add-on list pins one build of it)
-version = "0.2.4"
+version = "0.2.5"
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
