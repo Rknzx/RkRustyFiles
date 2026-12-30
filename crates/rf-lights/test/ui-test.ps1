@@ -134,7 +134,19 @@ function AtSignIn { (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentV
 function OpenAddon { Start-Process (Join-Path $dir 'trafficlights.exe') -ArgumentList '--theme', 'light', '--lang', 'en' -PassThru; Start-Sleep 3 }
 # a place inside the window (px at 100 %) is clicked
 function Press($x, $y) { $p = New-Object W+P; [void][W]::ClientToScreen((Settings), [ref]$p); Click ($p.X + $x) ($p.Y + $y) }
-$switch = @(377, 117); $reset = @(95, 525); $closer = @(283, 405); $farther = @(383, 405)
+$switch = @(377, 117); $reset = @(95, 525); $closer = @(283, 405); $farther = @(383, 405); $smaller = @(79, 405); $bigger = @(179, 405)
+# how wide the circle found at a place is, and where its middle is: from the pixels of its colour round that place
+function Across($at, $want) {
+  $img = Grab; $xs = @(); $ys = @()
+  foreach ($y in [Math]::Max(0, $at[1] - 22)..[Math]::Min($img.Height - 1, $at[1] + 22)) { foreach ($x in [Math]::Max(0, $at[0] - 22)..[Math]::Min($img.Width - 1, $at[0] + 22)) {
+    $p = $img.GetPixel($x, $y)
+    if ([Math]::Abs($p.R - $want[0]) + [Math]::Abs($p.G - $want[1]) + [Math]::Abs($p.B - $want[2]) -le 6) { $xs += $x; $ys += $y }
+  } }
+  $img.Dispose()
+  if (-not $xs.Count) { return @(0, $at[0], $at[1]) }
+  $mx = $xs | Measure-Object -Minimum -Maximum; $my = $ys | Measure-Object -Minimum -Maximum
+  @([int]($mx.Maximum - $mx.Minimum + 1), [int](($mx.Minimum + $mx.Maximum + 1) / 2), [int](($my.Minimum + $my.Maximum + 1) / 2))
+}
 # a circle's height, lower and higher: close, maximise, minimise
 function Lower($row) { Press (125 + $row * 100) 472 }
 function Higher($row) { Press (187 + $row * 100) 472 }
@@ -401,6 +413,38 @@ if ($n.red -and $n.green -and $n.yellow -and $r.red -and $r.green -and $r.yellow
     Check "in $($where[0]) the hide circle stands lower" ($down -ge 6 -and $down -le 9)
     Picture "heights-$($where[0] -replace ' ', '-')" $where[1]
   }
+  # the size: bigger and smaller, as far as each goes
+  Front (Settings); Press $reset[0] $reset[1]; Start-Sleep 1
+  foreach ($case in @(@('bigger', $bigger, 2, 16), @('as big as they go', $bigger, 5, 20), @('as small as they go', $smaller, 9, 8), @('a step up again', $bigger, 1, 10), @('big for the clicks', $bigger, 5, 20))) {
+    Front (Settings)
+    foreach ($i in 1..$case[2]) { Press $case[1][0] $case[1][1] }
+    Check "$($case[0]): the size is kept as $($case[3]) px" ((Chosen 'Size') -eq $case[3])
+    Shot "window-size-$($case[3])"
+    foreach ($where in @(@('another program', $note), @('rustyfiles', $rusty))) {
+      Front $where[1]; $d = Dots $where[1]
+      if (-not ($d.red -and $d.green -and $d.yellow)) { Check "$($case[0]): three circles in $($where[0])" $false; continue }
+      $m = @{}; foreach ($c in 'red', 'green', 'yellow') { $m[$c] = @(Across $d[$c] $colours[$c]) }
+      $one = [Math]::Abs($m.red[1] - $m.green[1]); $two = [Math]::Abs($m.green[1] - $m.yellow[1])
+      Write-Host "INFO $($case[0]) in $($where[0]): circles $($m.red[0]), $($m.green[0]), $($m.yellow[0]) px across, middles $one and $two px apart, at y=$($m.red[2]),$($m.green[2]),$($m.yellow[2])"
+      Check "$($case[0]) in $($where[0]): the circles are that wide" (@('red', 'green', 'yellow' | Where-Object { [Math]::Abs($m[$_][0] - $case[3]) -le 2 }).Count -eq 3)
+      Check "$($case[0]) in $($where[0]): the gap between them is as it was" ([Math]::Abs($one - $case[3] - 8) -le 1 -and [Math]::Abs($two - $case[3] - 8) -le 1)
+      Check "$($case[0]) in $($where[0]): still level" ([Math]::Abs($m.red[2] - $m.green[2]) -le 1 -and [Math]::Abs($m.red[2] - $m.yellow[2]) -le 1)
+      Picture "size-$($case[3])-$($where[0] -replace ' ', '-')" $where[1]
+    }
+  }
+  # the biggest take the pointer out to their rims, and do their job there
+  Front $note; $d = Dots $note; $g = @(Across $d.green $colours.green); $was = [W]::IsZoomed($note)
+  Click ($g[1] + 7) $g[2]
+  Check 'a click by the rim of a big green circle maximises' ([W]::IsZoomed($note) -ne $was)
+  $d = Dots $note
+  if ($d.red -and $d.green -and $d.yellow) {
+    $m = @('red', 'green', 'yellow' | ForEach-Object { (@(Across $d[$_] $colours[$_]))[0] })
+    Write-Host "INFO maximised, the biggest circles are $($m -join ', ') px across"
+    Check 'maximised, the biggest circles are all there and fit the title bar' (@($m | Where-Object { $_ -ge 17 -and $_ -le 21 }).Count -eq 3)
+  } else { Check 'maximised, the biggest circles are all there and fit the title bar' $false }
+  Picture 'size-20-maximised' $note
+  [void][W]::ShowWindow($note, 9); Start-Sleep 1
+
   # a circle that was moved still does its job, where it now is
   Front $note; $d = Dots $note; $was = [W]::IsZoomed($note)
   Click $d.green[0] $d.green[1]
@@ -408,6 +452,7 @@ if ($n.red -and $n.green -and $n.yellow -and $r.red -and $r.green -and $r.yellow
   [void][W]::ShowWindow($note, 9); Start-Sleep 1
   Front (Settings)
   Press $reset[0] $reset[1]; Start-Sleep 1
+  Check 'reset puts the size back' ((Chosen 'Size') -eq 12)
   Check 'reset puts signs, gap and heights back' ((Chosen 'CloseSign') -eq 0 -and (Chosen 'MaximiseSign') -eq 1 -and (Chosen 'MinimiseSign') -eq 2 -and (Chosen 'Gap') -eq 8 -and (Chosen 'CloseLift') -eq 0 -and (Chosen 'MinimiseLift') -eq 0)
   [void][W]::PostMessage((Settings), 0x10, [IntPtr]::Zero, [IntPtr]::Zero); Start-Sleep 1
 } else {

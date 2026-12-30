@@ -63,8 +63,8 @@ struct Spot {
     kind: Kind,
     x: i32,
     y: i32,
-    /// How far from its middle it takes the pointer: the circle itself.
-    reach: i32,
+    /// How far from its middle it is drawn, and takes the pointer.
+    radius: f32,
     /// The window cannot do this (it may not be maximised, say): the circle is grey.
     dead: bool,
 }
@@ -943,9 +943,12 @@ fn spots_of(area: RECT, frame: RECT, buttons: &[Button], dpi: i32, look: &Look) 
     let low = buttons.iter().map(|b| b.left).min().unwrap_or(0);
     let at_left = low < (frame.right - frame.left) / 2;
     let kinds: Vec<Kind> = [Kind::Close, Kind::Maximise, Kind::Minimise].into_iter().filter(|k| buttons.iter().any(|b| b.kind == *k)).collect();
+    // (as wide as chosen, but never taller than the cover less the window's border above and below)
+    let radius = (look.size as f32 * dpi as f32 / 192.0).min((area.bottom - area.top - 2 * border_of(dpi)) as f32 / 2.0).max(1.0);
+    let half = radius.round() as i32;
     // (the last circle, its own half and a little air stay inside the cover)
     let room = if at_left { area.right - frame.left } else { frame.right - area.left };
-    let step = px(look.step()).min((room - px(18 + 8)) / (kinds.len() as i32 - 1).max(1)).max(px(look::DIAMETER as i32));
+    let step = px(look.step()).min((room - px(18 + 2) - half) / (kinds.len() as i32 - 1).max(1)).max(2 * half);
     kinds
         .into_iter()
         .enumerate()
@@ -954,15 +957,15 @@ fn spots_of(area: RECT, frame: RECT, buttons: &[Button], dpi: i32, look: &Look) 
             let x = if at_left { frame.left + from_edge } else { frame.right - from_edge };
             // (moved up or down by its own height, but never out of the cover, whose top row is left unpainted)
             let middle = frame.top + tall / 2 - area.top;
-            let (highest, lowest) = (px(6) + border_of(dpi), area.bottom - area.top - px(6));
+            let (highest, lowest) = (half + border_of(dpi), area.bottom - area.top - half);
             let y = (middle - px(look.lift[kind as usize])).clamp(highest.min(middle), lowest.max(middle));
-            Spot { kind, x: x - area.left, y, reach: px(6), dead: false }
+            Spot { kind, x: x - area.left, y, radius, dead: false }
         })
         .collect()
 }
 
 fn spot_at(spots: &[Spot], x: i32, y: i32) -> Option<usize> {
-    spots.iter().position(|s| (x - s.x).pow(2) + (y - s.y).pow(2) <= s.reach.pow(2))
+    spots.iter().position(|s| (((x - s.x).pow(2) + (y - s.y).pow(2)) as f32) <= s.radius * s.radius)
 }
 
 /// Does what the button stands for, as the window's own button would.
@@ -1002,7 +1005,6 @@ fn draw(overlay: HWND, area: RECT, picture: &Picture, dpi: i32) {
         let mut bits = std::ptr::null_mut();
         if let Ok(bitmap) = CreateDIBSection(Some(screen), &info, DIB_RGB_COLORS, &mut bits, None, 0) {
             let pixels = std::slice::from_raw_parts_mut(bits.cast::<u32>(), (w * h) as usize);
-            let radius = 6.0 * dpi as f32 / 96.0;
             let thin = border_of(dpi);
             for y in 0..h {
                 let back = picture.back.get(y as usize).or(picture.back.last()).copied().unwrap_or(0x00ff_ffff);
@@ -1014,7 +1016,7 @@ fn draw(overlay: HWND, area: RECT, picture: &Picture, dpi: i32) {
                     for (i, b) in picture.spots.iter().enumerate() {
                         let (cx, cy) = (b.x as f32, b.y as f32);
                         let (dx, dy) = (x as f32 + 0.5 - cx, y as f32 + 0.5 - cy);
-                        let cover = (radius + 0.5 - (dx * dx + dy * dy).sqrt()).clamp(0.0, 1.0);
+                        let cover = (b.radius + 0.5 - (dx * dx + dy * dy).sqrt()).clamp(0.0, 1.0);
                         if cover == 0.0 {
                             continue;
                         }
@@ -1034,7 +1036,8 @@ fn draw(overlay: HWND, area: RECT, picture: &Picture, dpi: i32) {
                         blend(chosen, cover);
                         solid = solid.max(cover);
                         if picture.signs && !b.dead {
-                            blend(look::ink(picture.look.colours[b.kind as usize]), picture.look.signs[b.kind as usize].coverage(dx, dy, dpi as f32 / 96.0));
+                            // (a sign is described for a circle 12 wide, and grows with it)
+                            blend(look::ink(picture.look.colours[b.kind as usize]), picture.look.signs[b.kind as usize].coverage(dx, dy, b.radius / 6.0));
                         }
                     }
                     // (next to nothing is painted on the window's own border: it is seen, and the pointer is still taken)
@@ -1099,7 +1102,7 @@ fn paint(l: &mut Lights, area: RECT, frame: RECT, dpi: i32) {
     let (x, y) = (pointer.x - area.left, pointer.y - area.top);
     let under = spot_at(&l.spots, x, y);
     // (on this cover, not on one that lies behind what the pointer is on)
-    let near = 10 * dpi / 96;
+    let near = 4 * dpi / 96 + l.spots.iter().map(|s| s.radius.round() as i32).max().unwrap_or(0);
     let among = l.spots.iter().map(|s| s.x).min().is_some_and(|low| x >= low - near)
         && l.spots.iter().map(|s| s.x).max().is_some_and(|high| x <= high + near)
         && l.spots.iter().map(|s| s.y).min().is_some_and(|low| y >= low - near)

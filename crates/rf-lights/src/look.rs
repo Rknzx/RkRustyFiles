@@ -1,5 +1,5 @@
-//! What the settings window keeps of the circles: their colours (0x00RRGGBB), signs and heights, in the order close, size, hide,
-//! and the gap between them. The add-on reads it, and so does rustyfiles, which draws the circles in its own windows.
+//! What the settings window keeps of the circles: their colours (0x00RRGGBB), signs and heights, in the order close, maximise,
+//! minimise, how wide they are and the gap between them. The add-on reads it, and so does rustyfiles, which draws the circles in its own windows.
 //! And whether the settings window itself is dark, as it is until the user says otherwise.
 
 use crate::sign::Sign;
@@ -13,8 +13,10 @@ const SIGNS: [&str; 3] = ["CloseSign", "MaximiseSign", "MinimiseSign"];
 #[cfg(windows)]
 const LIFTS: [&str; 3] = ["CloseLift", "MaximiseLift", "MinimiseLift"];
 
-/// A circle's width (px at 100 %).
-pub const DIAMETER: u32 = 12;
+/// The widths a circle can be given (px at 100 %), and how far one press of the settings window moves it.
+pub const LEAST_SIZE: u32 = 8;
+pub const MOST_SIZE: u32 = 20;
+pub const SIZE_STEP: u32 = 2;
 /// The gaps between two circles that can be chosen (px at 100 %), and how far one press of the settings window moves it.
 pub const LEAST_GAP: u32 = 2;
 pub const MOST_GAP: u32 = 24;
@@ -26,18 +28,20 @@ pub const MOST_LIFT: i32 = 8;
 pub struct Look {
     pub colours: [u32; 3],
     pub signs: [Sign; 3],
+    /// Each circle's width (px at 100 %).
+    pub size: u32,
     /// From one circle's edge to the next one's (px at 100 %).
     pub gap: u32,
     /// Each circle's height: this far above the title bar's middle, below it when negative (px at 100 %).
     pub lift: [i32; 3],
 }
 
-pub const DEFAULT: Look = Look { colours: [0x00ff_5f57, 0x0028_c840, 0x00fe_bc2e], signs: [Sign::Cross, Sign::Plus, Sign::Minus], gap: 8, lift: [0; 3] };
+pub const DEFAULT: Look = Look { colours: [0x00ff_5f57, 0x0028_c840, 0x00fe_bc2e], signs: [Sign::Cross, Sign::Plus, Sign::Minus], size: 12, gap: 8, lift: [0; 3] };
 
 impl Look {
     /// From one circle's middle to the next one's (px at 100 %).
     pub fn step(&self) -> i32 {
-        (DIAMETER + self.gap) as i32
+        (self.size + self.gap) as i32
     }
 }
 
@@ -49,6 +53,7 @@ pub fn load() -> Look {
         Look {
             colours: std::array::from_fn(|i| key.get_u32(COLOURS[i]).map_or(DEFAULT.colours[i], |c| c & 0x00ff_ffff)),
             signs: std::array::from_fn(|i| key.get_u32(SIGNS[i]).ok().and_then(Sign::from_number).unwrap_or(DEFAULT.signs[i])),
+            size: key.get_u32("Size").map_or(DEFAULT.size, |v| v.clamp(LEAST_SIZE, MOST_SIZE)),
             gap: key.get_u32("Gap").map_or(DEFAULT.gap, |g| g.clamp(LEAST_GAP, MOST_GAP)),
             // (a height below the middle is stored as the same bits)
             lift: std::array::from_fn(|i| key.get_u32(LIFTS[i]).map_or(0, |v| (v as i32).clamp(-MOST_LIFT, MOST_LIFT))),
@@ -66,6 +71,7 @@ pub fn save(look: Look) {
         let _ = key.set_u32(SIGNS[i], look.signs[i].number());
         let _ = key.set_u32(LIFTS[i], look.lift[i] as u32);
     }
+    let _ = key.set_u32("Size", look.size);
     let _ = key.set_u32("Gap", look.gap);
 }
 

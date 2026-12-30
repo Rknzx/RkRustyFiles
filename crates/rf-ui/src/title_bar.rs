@@ -42,7 +42,7 @@ pub enum Surface {
     Overlay,
 }
 
-/// How the Traffic Lights add-on's dots look: their colours, signs and the gap between them.
+/// How the Traffic Lights add-on's dots look: their colours, signs, size and the gap between them.
 pub use rf_lights::look::Look as Dots;
 
 #[derive(IntoElement)]
@@ -60,7 +60,7 @@ const DOTS: &str = "traffic-lights";
 
 /// A window button as one of the Traffic Lights add-on's dots. Only the dot itself is a button, everything round it moves the
 /// window; the size, colours, signs, heights and gap are the ones the add-on draws over other programs' windows.
-fn dot(button: WindowButton, labels: Labels, maximized: bool, look: Dots) -> Stateful<Div> {
+fn dot(button: WindowButton, labels: Labels, maximized: bool, look: Dots, bar: Pixels) -> Stateful<Div> {
     let (area, _, name) = labels.control(button, maximized);
     let i = match button {
         WindowButton::Close => 0,
@@ -71,11 +71,14 @@ fn dot(button: WindowButton, labels: Labels, maximized: bool, look: Dots) -> Sta
     // (darker under the pointer, as the add-on draws it)
     let under = lights::darker(fill);
     let ink = lights::ink(fill);
-    let dot = h_flex().id("dot").size(px(12.)).relative().top(px(-look.lift[i] as f32)).justify_center().rounded_full().bg(rgb(fill))
+    // (never taller than the title bar, nor lifted out of it)
+    let width = (look.size as f32).min(f32::from(bar) - 2.);
+    let room = ((f32::from(bar) - width) / 2. - 1.).max(0.);
+    let dot = h_flex().id("dot").size(px(width)).relative().top(px((-look.lift[i] as f32).clamp(-room, room))).justify_center().rounded_full().bg(rgb(fill))
         .hover(move |s| s.bg(rgb(under)))
         .window_control_area(area)
         // (the sign on the circle while the pointer is on the three, as on a Mac)
-        .child(div().invisible().group_hover(DOTS, |s| s.visible()).child(sign_picture(sign, ink)));
+        .child(div().invisible().group_hover(DOTS, |s| s.visible()).child(sign_picture(sign, ink, width)));
     // (laid over the dot and painted after it: of the areas under the pointer Windows is told the first painted, so the dot stays
     // a button and the rest of its cell is title bar)
     let rest = div().absolute().top_0().left_0().size_full().window_control_area(WindowControlArea::Drag);
@@ -85,21 +88,23 @@ fn dot(button: WindowButton, labels: Labels, maximized: bool, look: Dots) -> Sta
         .child(dot)
         .child(rest);
     // (the close dot's middle stands 18 px in from the window's corner; the row is mirrored as a whole from right to left)
-    if button == WindowButton::Close { cell.w(px(18. + step / 2.)).pr(px(18. - step / 2.)) } else { cell }
+    if button == WindowButton::Close { cell.w(px(18. + step / 2.)).justify_end().pr(px(18. - width / 2.)) } else { cell }
 }
 
 /// A dot's sign, painted pixel by pixel from the add-on's own description of it (`rf-lights/src/sign.rs`), so that it is the
 /// same here as on other programs' windows.
-fn sign_picture(sign: Sign, ink: u32) -> impl IntoElement {
+fn sign_picture(sign: Sign, ink: u32, width: f32) -> impl IntoElement {
     canvas(|_, _, _| {}, move |bounds, _, window, _| {
         let scale = window.scale_factor();
         let middle = bounds.center();
         let (cx, cy) = (f32::from(middle.x) * scale, f32::from(middle.y) * scale);
-        let reach = (6. * scale).ceil() as i32;
+        // (a sign is described for a circle 12 wide, and grows with it)
+        let grown = scale * width / 12.;
+        let reach = (6. * grown).ceil() as i32;
         let (left, top) = (cx.round() as i32 - reach, cy.round() as i32 - reach);
         for y in top..top + 2 * reach {
             for x in left..left + 2 * reach {
-                let cover = sign.coverage(x as f32 + 0.5 - cx, y as f32 + 0.5 - cy, scale);
+                let cover = sign.coverage(x as f32 + 0.5 - cx, y as f32 + 0.5 - cy, grown);
                 if cover > 0. {
                     let pixel = Bounds::new(point(px(x as f32 / scale), px(y as f32 / scale)), size(px(1. / scale), px(1. / scale)));
                     window.paint_quad(quad(pixel, Hsla::from(rgb(ink)).opacity(cover)));
@@ -107,7 +112,7 @@ fn sign_picture(sign: Sign, ink: u32) -> impl IntoElement {
             }
         }
     })
-    .size(px(12.))
+    .size(px(width))
 }
 
 const STANDARD: WindowButtonLayout = WindowButtonLayout {
@@ -207,11 +212,11 @@ impl RenderOnce for TitleBar {
         controls.minimize &= window.is_minimizable();
         controls.maximize &= window.is_resizable();
         let maximized = window.is_maximized();
-        let dots = self.dots;
+        let (dots, height) = (self.dots, self.height);
         let buttons = |group| {
             visible(group, controls).map(move |b| {
                 match dots {
-                    Some(colours) => dot(b, self.labels, maximized, colours),
+                    Some(colours) => dot(b, self.labels, maximized, colours, height),
                     None => self.surface.button(b, self.labels, maximized, side),
                 }
             })

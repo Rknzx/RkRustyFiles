@@ -1,5 +1,5 @@
 //! The add-on's window, which Open shows: a switch for the circles, each one's colour, the sign it shows under the pointer and
-//! how high it stands, the gap between them, and dark or light for the window.
+//! how high it stands, their size, the gap between them, and dark or light for the window.
 //!
 //! It draws its whole self, top bar and close button too: a window with Windows' own frame gets a thin line around it, which
 //! shows light on black, and Windows 10 has no way to give it another colour.
@@ -41,6 +41,9 @@ const SIGN_LINE: i32 = 54;
 const SWATCH_LEFT: i32 = 124;
 const SWATCH_STEP: i32 = 31;
 const SWATCH: i32 = 11;
+// The circles' size and the gap between them, side by side: less, how much, more.
+const SMALLER: [i32; 4] = [62, 390, 34, 30];
+const BIGGER: [i32; 4] = [162, 390, 34, 30];
 const CLOSER: [i32; 4] = [266, 390, 34, 30];
 const FARTHER: [i32; 4] = [366, 390, 34, 30];
 // Each circle's height, side by side: its name, and under it lower, how far, and higher.
@@ -63,6 +66,8 @@ enum Spot {
     Offered(usize, usize),
     Other(usize),
     Sign(usize, usize),
+    Smaller,
+    Bigger,
     Closer,
     Farther,
     Lower(usize),
@@ -119,6 +124,12 @@ fn spot_at(x: i32, y: i32) -> Option<Spot> {
     }
     if within(SWITCH, x, y) {
         return Some(Spot::Switch);
+    }
+    if within(SMALLER, x, y) {
+        return Some(Spot::Smaller);
+    }
+    if within(BIGGER, x, y) {
+        return Some(Spot::Bigger);
     }
     if within(CLOSER, x, y) {
         return Some(Spot::Closer);
@@ -256,8 +267,8 @@ fn draw_shapes(c: &mut Canvas, ui: &Ui, theme: &Theme) {
     c.round(l as f32, t as f32, w as f32, h as f32, 10.0, theme.panel);
     for (i, colour) in look.colours.into_iter().enumerate() {
         let (x, y) = (l + w - 18 - i as i32 * look.step(), t + h / 2 - look.lift[i]);
-        c.circle(x, y, 6, colour);
-        c.sign(x, y, 6, look.signs[i], look::ink(colour));
+        c.circle(x, y, look.size as i32 / 2, colour);
+        c.sign(x, y, look.size as i32 / 2, look.signs[i], look::ink(colour));
     }
     if let Some(edge) = theme.edge {
         c.outline(edge);
@@ -265,9 +276,9 @@ fn draw_shapes(c: &mut Canvas, ui: &Ui, theme: &Theme) {
     // the close button: the close circle while the circles are on, as on every other window, else Windows' cross
     if ui.on {
         let colour = if hovered(Spot::Close) { look::darker(look.colours[0]) } else { look.colours[0] };
-        c.circle(WIDTH - 18, BAR / 2, 6, colour);
+        c.circle(WIDTH - 18, BAR / 2, look.size as i32 / 2, colour);
         if hovered(Spot::Close) {
-            c.sign(WIDTH - 18, BAR / 2, 6, look.signs[0], look::ink(look.colours[0]));
+            c.sign(WIDTH - 18, BAR / 2, look.size as i32 / 2, look.signs[0], look::ink(look.colours[0]));
         }
     } else if hovered(Spot::Close) {
         let [l, t, w, h] = CLOSE;
@@ -311,14 +322,19 @@ fn draw_shapes(c: &mut Canvas, ui: &Ui, theme: &Theme) {
         }
     }
     rule(c, 380.0);
-    // closer together, and farther apart; faint where there is no further to go
-    for (button, spot, end) in [(CLOSER, Spot::Closer, look::LEAST_GAP), (FARTHER, Spot::Farther, look::MOST_GAP)] {
+    // smaller and bigger, closer together and farther apart; faint where there is no further to go
+    for (button, spot, at_end, more) in [
+        (SMALLER, Spot::Smaller, look.size == look::LEAST_SIZE, false),
+        (BIGGER, Spot::Bigger, look.size == look::MOST_SIZE, true),
+        (CLOSER, Spot::Closer, look.gap == look::LEAST_GAP, false),
+        (FARTHER, Spot::Farther, look.gap == look::MOST_GAP, true),
+    ] {
         let [l, t, w, h] = button.map(|v| v as f32);
-        c.round(l, t, w, h, 8.0, if hovered(spot) && look.gap != end { theme.line } else { theme.panel });
-        let colour = if look.gap == end { theme.faint } else { theme.text };
+        c.round(l, t, w, h, 8.0, if hovered(spot) && !at_end { theme.line } else { theme.panel });
+        let colour = if at_end { theme.faint } else { theme.text };
         let (x, y) = (l + w / 2.0, t + h / 2.0);
         c.round(x - 6.0, y - 1.0, 12.0, 2.0, 1.0, colour);
-        if spot == Spot::Farther {
+        if more {
             c.round(x - 1.0, y - 6.0, 2.0, 12.0, 1.0, colour);
         }
     }
@@ -378,8 +394,10 @@ fn draw_text(dc: HDC, ui: &Ui, theme: &Theme, scale: f32) {
         write(name, plain, theme.text, [20, top + COLOUR_LINE - 11, 96, 22], DT_LEFT);
         write("Sign on hover", small, theme.faint, [20, top + SIGN_LINE - 10, 96, 20], DT_LEFT);
     }
-    write("Gap between circles", plain, theme.text, [20, CLOSER[1], 230, CLOSER[3]], DT_LEFT);
-    write(&format!("{} px", ui.look.gap), plain, theme.text, [CLOSER[0] + CLOSER[2], CLOSER[1], FARTHER[0] - CLOSER[0] - CLOSER[2], CLOSER[3]], DT_CENTER);
+    for (name, left, value, less, more) in [("Size", 20, ui.look.size, SMALLER, BIGGER), ("Gap", 218, ui.look.gap, CLOSER, FARTHER)] {
+        write(name, plain, theme.text, [left, less[1], 42, less[3]], DT_LEFT);
+        write(&format!("{value} px"), plain, theme.text, [less[0] + less[2], less[1], more[0] - less[0] - less[2], less[3]], DT_CENTER);
+    }
     write("Height", plain, theme.text, [20, HEIGHTS, 80, 28], DT_LEFT);
     for (row, (name, &lift)) in NAMES.iter().zip(&ui.look.lift).enumerate() {
         let left = lower(row)[0];
@@ -494,6 +512,10 @@ fn clicked(h: HWND, spot: Spot) {
         }
         Spot::Sign(row, i) => {
             look.signs[row] = Sign::ALL[i];
+            set_look(h, look);
+        }
+        Spot::Smaller | Spot::Bigger => {
+            look.size = if spot == Spot::Smaller { look.size.saturating_sub(look::SIZE_STEP) } else { look.size + look::SIZE_STEP }.clamp(look::LEAST_SIZE, look::MOST_SIZE);
             set_look(h, look);
         }
         Spot::Closer | Spot::Farther => {
