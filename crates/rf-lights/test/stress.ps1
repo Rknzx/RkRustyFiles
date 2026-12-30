@@ -115,6 +115,9 @@ if ($kind -eq 'dialog') { $f.FormBorderStyle = 'FixedDialog'; $f.MaximizeBox = $
 if ($kind -eq 'nomax') { $f.MaximizeBox = $false }
 if ($kind -eq 'borderless') { $f.FormBorderStyle = 'None'; $f.WindowState = 'Maximized' }
 if ($kind -eq 'hung') { $f.Add_Shown({ Start-Sleep 90 }) }
+if ($kind -eq 'narrow') { $f.Size = New-Object System.Drawing.Size 230, 200 }
+if ($kind -eq 'long') { $f.Size = New-Object System.Drawing.Size 520, 360; $f.Text = $title + ' WWWWWWWW a title so long that it runs all the way to the buttons of the window WWWWWWWW and then some more of it' }
+if ($kind -eq 'box') { $f.Dispose(); [void][System.Windows.Forms.MessageBox]::Show('A message box', $title); return }
 [System.Windows.Forms.Application]::Run($f)
 '@
 function Open-Form($title, $kind) {
@@ -359,6 +362,56 @@ Section 'a dialog with a close button only' {
     Check 'red closes it' (-not [W]::IsWindow($w.window) -or -not [W]::IsWindowVisible($w.window))
   }
   Close $w
+}
+
+# the buttons of a narrow window reach past its middle
+Section 'a narrow window' {
+  $w = Open-Form 'stress-narrow' 'narrow'
+  $d = Dots $w.window; $f = Frame $w.window
+  Check 'a narrow window has its three circles' ($d.red -and $d.green -and $d.yellow)
+  if ($d.red -and $d.yellow) {
+    Check 'at its right corner' (($f.Rt - $d.red[0]) -lt 30 -and $d.yellow[0] -gt $f.L)
+    Click $d.yellow[0] $d.yellow[1]
+    Check 'yellow minimises it' ([W]::IsIconic($w.window))
+    [void][W]::ShowWindow($w.window, 9); Start-Sleep 2; Front $w.window
+    $d = Dots $w.window
+    if ($d.green) { Click $d.green[0] $d.green[1] }
+    Check 'green maximises it' ([W]::IsZoomed($w.window))
+    Check 'and the cover goes with it' ((Until { Sits $w.window }) -ge 0)
+  }
+  Close $w
+}
+
+Section 'a message box' {
+  $w = Open-Form 'stress-box' 'box'
+  $d = Dots $w.window
+  Check 'a message box has its red circle only' ($d.red -and -not $d.green -and -not $d.yellow)
+  if ($d.red) {
+    Click $d.red[0] $d.red[1]
+    Check 'and red closes it' (-not [W]::IsWindow($w.window) -or -not [W]::IsWindowVisible($w.window))
+  }
+  Close $w
+}
+
+# the cover takes the title bar's colour from beside it, where the letters of a long title are
+Section 'a title that runs up to the buttons' {
+  $p = Start-Process powershell -ArgumentList '-NoProfile', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-File', $formScript, 'stress-long', 'long' -PassThru
+  [void](Until { (OfProcess $p.Id) -ne [IntPtr]::Zero } 60000); Start-Sleep 3
+  $h = OfProcess $p.Id; Front $h
+  $o = Cover $h
+  Check 'it has its cover' ($o -ne [IntPtr]::Zero)
+  if ($o -ne [IntPtr]::Zero) {
+    [void][W]::SetCursorPos(500, 600); Start-Sleep -Milliseconds 700
+    $c = Rect $o; $f = Frame $h; $bad = @()
+    foreach ($y in ($c.T + 2)..($c.B - 3)) {
+      $here = Pixel ($c.L + 1) $y; $bar = Pixel ($f.L + 3) $y
+      if ((Apart $here $bar) -gt 24) { $bad += $y - $c.T }
+    }
+    Write-Host "INFO rows of the cover unlike the title bar: $($bad -join ' ')"
+    Check 'and none of the title''s letters are copied across it' ($bad.Count -eq 0)
+    Picture 'long-title' $h
+  }
+  Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue; Start-Sleep 1
 }
 
 Section 'a full-screen window without a title bar' {

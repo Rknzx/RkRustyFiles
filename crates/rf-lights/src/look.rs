@@ -93,6 +93,19 @@ pub fn forget() {
     let _ = windows_registry::CURRENT_USER.remove_tree(KEY);
 }
 
+/// The colour most of a row's samples have, the first of them where several are as common: a title's letters are many colours,
+/// and the bar behind them is one.
+pub fn agreed(samples: &[u32]) -> u32 {
+    let mut best = (0, samples.first().copied().unwrap_or(0));
+    for &colour in samples {
+        let as_it = samples.iter().filter(|&&other| other == colour).count();
+        if as_it > best.0 {
+            best = (as_it, colour);
+        }
+    }
+    best.1
+}
+
 /// A circle the window has no use for, on a title bar of this colour.
 pub fn grey(bar: u32) -> u32 {
     if light(bar) { 0x00cd_cdcd } else { 0x005a_5a5a }

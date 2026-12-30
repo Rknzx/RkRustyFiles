@@ -882,17 +882,17 @@ fn area_of(buttons: &[Button], frame: RECT, dpi: i32) -> Option<RECT> {
 }
 
 /// The title bar's colour row by row, read just inward of the cover, so that the cover is drawn like the bar beside it and a
-/// line along the window's top or under the bar runs on. Three columns, so that a mark in one is outvoted. `None` when
-/// something else lies over the window there.
+/// line along the window's top or under the bar runs on. Twelve columns, so that a mark is outvoted: a long title runs right up
+/// to the buttons, and its letters were copied across the cover. `None` when something else lies over the window there.
 fn read_back(h: HWND, area: RECT, frame: RECT, dpi: i32) -> Option<Vec<u32>> {
     let at_left = area.left + area.right < frame.left + frame.right;
     let middle = (area.top + area.bottom) / 2;
-    let columns: Vec<i32> = [2, 6, 12]
-        .iter()
-        .map(|d| if at_left { area.right + d * dpi / 96 } else { area.left - 1 - d * dpi / 96 })
-        // SAFETY: a plain look-up of what is at a point
-        .filter(|&x| unsafe { GetAncestor(WindowFromPoint(POINT { x, y: middle }), GA_ROOT) } == h)
-        .collect();
+    let at = |d: i32| if at_left { area.right + d * dpi / 96 } else { area.left - 1 - d * dpi / 96 };
+    // (nearest first. Asking what is at a point costs the window a message: only at three, and what lies between them is taken)
+    // SAFETY: a plain look-up of what is at a point
+    let own = [2, 12, 24].map(|d| (d, unsafe { GetAncestor(WindowFromPoint(POINT { x: at(d), y: middle }), GA_ROOT) } == h));
+    let reach = own.iter().take_while(|(_, own)| *own).last()?.0;
+    let columns: Vec<i32> = (1..=12).map(|i| 2 * i).take_while(|&d| d <= reach).map(at).collect();
     let (low, high) = (*columns.iter().min()?, *columns.iter().max()?);
     let (wide, tall) = (high - low + 1, area.bottom - area.top);
     if tall <= 0 {
@@ -910,7 +910,7 @@ fn read_back(h: HWND, area: RECT, frame: RECT, dpi: i32) -> Option<Vec<u32>> {
             if BitBlt(dc, 0, 0, wide, tall, Some(screen), low, area.top, SRCCOPY).is_ok() {
                 let _ = GdiFlush();
                 let pixels = std::slice::from_raw_parts(bits.cast::<u32>(), (wide * tall) as usize);
-                rows = Some((0..tall).map(|y| agreed(&columns.iter().map(|x| pixels[(y * wide + x - low) as usize] & 0x00ff_ffff).collect::<Vec<_>>())).collect());
+                rows = Some((0..tall).map(|y| look::agreed(&columns.iter().map(|x| pixels[(y * wide + x - low) as usize] & 0x00ff_ffff).collect::<Vec<_>>())).collect());
             }
             SelectObject(dc, before);
             let _ = DeleteObject(bitmap.into());
@@ -918,14 +918,6 @@ fn read_back(h: HWND, area: RECT, frame: RECT, dpi: i32) -> Option<Vec<u32>> {
         let _ = DeleteDC(dc);
         ReleaseDC(None, screen);
         rows
-    }
-}
-
-/// The colour the two farther columns agree on, else the nearest one's.
-fn agreed(columns: &[u32]) -> u32 {
-    match columns {
-        [_, b, c] if b == c => *b,
-        _ => columns[0],
     }
 }
 
@@ -940,8 +932,7 @@ fn border_of(dpi: i32) -> i32 {
 fn spots_of(area: RECT, frame: RECT, buttons: &[Button], dpi: i32, look: &Look) -> Vec<Spot> {
     let px = |v: i32| v * dpi / 96;
     let tall = buttons.iter().map(|b| b.height).max().unwrap_or(0);
-    let low = buttons.iter().map(|b| b.left).min().unwrap_or(0);
-    let at_left = low < (frame.right - frame.left) / 2;
+    let at_left = on_the_left(buttons, frame.right - frame.left);
     let kinds: Vec<Kind> = [Kind::Close, Kind::Maximise, Kind::Minimise].into_iter().filter(|k| buttons.iter().any(|b| b.kind == *k)).collect();
     // (as wide as chosen, but never taller than the cover less the window's border above and below)
     let radius = (look.size as f32 * dpi as f32 / 192.0).min((area.bottom - area.top - 2 * border_of(dpi)) as f32 / 2.0).max(1.0);
@@ -1121,12 +1112,20 @@ fn paint(l: &mut Lights, area: RECT, frame: RECT, dpi: i32) {
     l.at = (area.left, area.top);
 }
 
+/// Whether the buttons stand at the window's left corner: their middle is left of its middle. (Where each begins does not tell:
+/// in a narrow window the buttons at the right reach past the middle, and their circles were drawn off the cover.)
+fn on_the_left(buttons: &[Button], width: i32) -> bool {
+    let low = buttons.iter().map(|b| b.left).min().unwrap_or(0);
+    let high = buttons.iter().map(|b| b.right).max().unwrap_or(0);
+    low + high < width
+}
+
 /// A window whose size changed keeps its buttons the same distance from their corner, until it is asked again.
 fn resize(l: &mut Lights, size: (i32, i32)) {
     if l.size == size {
         return;
     }
-    if l.buttons.iter().map(|b| b.left).min().is_some_and(|low| low >= l.size.0 / 2) {
+    if !on_the_left(&l.buttons, l.size.0) {
         let wider = size.0 - l.size.0;
         for b in &mut l.buttons {
             (b.left, b.right) = (b.left + wider, b.right + wider);
@@ -1238,7 +1237,8 @@ fn look() {
             }
             let Some(frame) = frame_of(h) else { continue };
             let size = (frame.right - frame.left, frame.bottom - frame.top);
-            if size.0 < 150 || size.1 < 80 {
+            // (a short message box is some 120 wide)
+            if size.0 < 100 || size.1 < 80 {
                 continue;
             }
             let mut window = RECT::default();
