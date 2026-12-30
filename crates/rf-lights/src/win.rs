@@ -146,8 +146,6 @@ thread_local! {
     static STRIPPED: Cell<isize> = const { Cell::new(0) };
     static FRESH_UNTIL: Cell<Option<Instant>> = const { Cell::new(None) };
     static FRONT_FRESH_UNTIL: Cell<Option<Instant>> = const { Cell::new(None) };
-    /// Where the pointer was at the last look.
-    static POINTED: Cell<(i32, i32)> = const { Cell::new((0, 0)) };
     static LOOK: Cell<Look> = const { Cell::new(look::DEFAULT) };
     /// The file this program runs from, links followed, as it was at the start; and the newer version last started from here.
     static OWN: RefCell<PathBuf> = const { RefCell::new(PathBuf::new()) };
@@ -1216,10 +1214,8 @@ fn look() {
         freshen_front();
     }
     // (a press is often the start of a drag. A program pressed on its title bar answers late or not at all until the mouse
-    // moves, and asking it then held the circles back: nothing known is asked again while a button is down, and nothing is
-    // read while the pointer is on its way with it)
+    // moves, and asking or reading it then held the circles back: while a button is down, nothing known is asked or read again)
     let held = buttons.iter().any(|&b| b < 0);
-    let dragged = POINTED.replace((pointer.x, pointer.y)) != (pointer.x, pointer.y) && held;
     let lasts = |until: Option<Instant>| until.is_some_and(|until| Instant::now() < until);
     let (fresh, front_fresh) = (lasts(FRESH_UNTIL.get()), lasts(FRONT_FRESH_UNTIL.get()));
     ALL.with(|all| {
@@ -1314,7 +1310,7 @@ fn look() {
                 true => FRONT_AGAIN,
                 false => READ_AGAIN,
             };
-            if !pointed && l.read.is_none_or(|at| !dragged && at.elapsed() >= again) {
+            if !pointed && l.read.is_none_or(|at| !held && at.elapsed() >= again) {
                 if let Some(back) = read_back(h, area, frame, dpi) {
                     l.back = back;
                 }
