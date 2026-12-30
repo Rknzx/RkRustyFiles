@@ -170,17 +170,22 @@ function Edge($name, $h) {
   $r = Rect $o; $f = Frame $h
   $x = if (($r.L + $r.Rt) -lt ($f.L + $f.Rt)) { $f.L } else { $f.Rt - 1 }
   $column = { $img = Grab; for ($y = $r.T; $y -lt $r.B; $y++) { $p = $img.GetPixel($x, $y); '{0:x2}{1:x2}{2:x2}' -f $p.R, $p.G, $p.B }; $img.Dispose() }
-  $with = @(& $column)
+  # (and the cover's top row, where nothing is painted)
+  $row = { $img = Grab; for ($c = $r.L; $c -lt $r.Rt; $c++) { $p = $img.GetPixel($c, $r.T); '{0:x2}{1:x2}{2:x2}' -f $p.R, $p.G, $p.B }; $img.Dispose() }
+  $with = @(& $column); $withTop = @(& $row)
   [void][W]::PostMessage([W]::FindWindow('rustyfiles.TrafficLights', [NullString]::Value), 0x10, [IntPtr]::Zero, [IntPtr]::Zero); Start-Sleep 2
-  $without = @(& $column)
+  $without = @(& $column); $withoutTop = @(& $row)
   $script:lights = Start-Process (Join-Path $dir 'trafficlights.exe') -ArgumentList '--start' -PassThru; Start-Sleep 4
   # (the column is painted next to clear, which can round a light colour down by one)
   $channels = { param($c) 0, 2, 4 | ForEach-Object { [Convert]::ToInt32($c.Substring($_, 2), 16) } }
-  $bad = @(0..($with.Count - 1) | Where-Object { $a = @(& $channels $with[$_]); $b = @(& $channels $without[$_]); (0..2 | Where-Object { [Math]::Abs($a[$_] - $b[$_]) -gt 2 }).Count -gt 0 })
+  $differ = { param($one, $two) @(0..($one.Count - 1) | Where-Object { $a = @(& $channels $one[$_]); $b = @(& $channels $two[$_]); (0..2 | Where-Object { [Math]::Abs($a[$_] - $b[$_]) -gt 2 }).Count -gt 0 }) }
+  $bad = @(& $differ $with $without); $badTop = @(& $differ $withTop $withoutTop)
   $mid = [int]($with.Count / 2)
   Write-Host "INFO $name outer column at x=$x, rows changed by the cover: $($bad.Count) of $($with.Count), middle row $($with[$mid]) with and $($without[$mid]) without, rows $(($bad | ForEach-Object { "$_=$($with[$_])/$($without[$_])" }) -join ' ')"
   Write-Host "INFO $name outer column without the add-on: $($without -join ' ')"
   Check "$name cover leaves the window's outer edge as it was" ($bad.Count -eq 0)
+  Write-Host "INFO $name top row, places changed by the cover: $($badTop.Count) of $($withTop.Count) $(($badTop | Select-Object -First 6 | ForEach-Object { "$_=$($withTop[$_])/$($withoutTop[$_])" }) -join ' ')"
+  Check "$name cover leaves the window's top row as it was" ($badTop.Count -eq 0)
   if ($zoomed) { [void][W]::ShowWindow($h, 3) } else { [void][W]::MoveWindow($h, $was.L, $was.T, $was.Rt - $was.L, $was.B - $was.T, $true) }
   Start-Sleep 2
 }
