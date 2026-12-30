@@ -146,6 +146,8 @@ thread_local! {
     static STRIPPED: Cell<isize> = const { Cell::new(0) };
     static FRESH_UNTIL: Cell<Option<Instant>> = const { Cell::new(None) };
     static FRONT_FRESH_UNTIL: Cell<Option<Instant>> = const { Cell::new(None) };
+    /// Where the pointer was at the last look.
+    static POINTED: Cell<(i32, i32)> = const { Cell::new((0, 0)) };
     static LOOK: Cell<Look> = const { Cell::new(look::DEFAULT) };
     /// The file this program runs from, links followed, as it was at the start; and the newer version last started from here.
     static OWN: RefCell<PathBuf> = const { RefCell::new(PathBuf::new()) };
@@ -1209,9 +1211,15 @@ fn look() {
     let (_, front) = unsafe { (GetCursorPos(&mut pointer), GetForegroundWindow()) };
     // (a click may change a tab or a page, and its colour with it)
     // SAFETY: a plain read of the mouse buttons
-    if [VK_LBUTTON, VK_RBUTTON].iter().any(|b| unsafe { GetAsyncKeyState(b.0 as i32) } != 0) {
+    let buttons = [VK_LBUTTON, VK_RBUTTON].map(|b| unsafe { GetAsyncKeyState(b.0 as i32) });
+    if buttons.iter().any(|&b| b != 0) {
         freshen_front();
     }
+    // (a press is often the start of a drag. A program pressed on its title bar answers late or not at all until the mouse
+    // moves, and asking it then held the circles back: nothing known is asked again while a button is down, and nothing is
+    // read while the pointer is on its way with it)
+    let held = buttons.iter().any(|&b| b < 0);
+    let dragged = POINTED.replace((pointer.x, pointer.y)) != (pointer.x, pointer.y) && held;
     let lasts = |until: Option<Instant>| until.is_some_and(|until| Instant::now() < until);
     let (fresh, front_fresh) = (lasts(FRESH_UNTIL.get()), lasts(FRONT_FRESH_UNTIL.get()));
     ALL.with(|all| {
@@ -1242,17 +1250,16 @@ fn look() {
             }
             let insets = RECT { left: frame.left - window.left, top: frame.top - window.top, right: window.right - frame.right, bottom: window.bottom - frame.bottom };
             let key = h.0 as isize;
-            if may_ask > 0 && all.get(&key).is_none_or(|l| l.asked_size != size || l.asked.elapsed() >= ASK_AGAIN) {
+            if may_ask > 0 && all.get(&key).is_none_or(|l| !held && (l.asked_size != size || l.asked.elapsed() >= ASK_AGAIN)) {
                 may_ask -= 1;
-                // (`None`: the window did not answer, and keeps the buttons it had)
-                let mut native = false;
-                let buttons = if left_alone(h) || floating(h, frame) {
-                    Some(Vec::new())
+                // (the buttons, and whether Windows draws them. `None`: the window did not answer, and keeps what it had)
+                let told = if left_alone(h) || floating(h, frame) {
+                    Some((Vec::new(), false))
                 } else {
                     // (where Windows draws the title bar, its word comes first: the window's own answers there are narrower than
                     // the buttons drawn, and the outermost one stayed in sight)
                     let mut buttons = if standard_title_bar(h, frame) { windows_buttons(h, frame) } else { Vec::new() };
-                    native = !buttons.is_empty();
+                    let mut native = !buttons.is_empty();
                     let mut answered = true;
                     if buttons.is_empty() {
                         match ask_buttons(h, frame) {
@@ -1263,19 +1270,22 @@ fn look() {
                             None => answered = false,
                         }
                     }
-                    if buttons.is_empty() {
+                    // (Windows' own word for a window that tells nothing. Not in place of what a window told before and is too
+                    // busy to tell again: the two differ by some px, so the cover jumped, and buttons that could be switched off
+                    // for a move were taken for ones that could not)
+                    if buttons.is_empty() && (answered || all.get(&key).is_none_or(|l| l.buttons.is_empty())) {
                         buttons = windows_buttons(h, frame);
                     }
-                    (answered || !buttons.is_empty()).then_some(buttons)
+                    (answered || !buttons.is_empty()).then_some((buttons, native))
                 };
                 if let Some(l) = all.get_mut(&key) {
-                    (l.dead, l.asked, l.asked_size, l.native) = (not_offered(h), Instant::now(), size, native);
+                    (l.dead, l.asked, l.asked_size) = (not_offered(h), Instant::now(), size);
                     // (kept ones are moved with the window's size by `resize` below)
-                    if let Some(buttons) = buttons {
-                        (l.buttons, l.size) = (buttons, size);
+                    if let Some((buttons, native)) = told {
+                        (l.buttons, l.native, l.size) = (buttons, native, size);
                     }
                 } else {
-                    let buttons = buttons.unwrap_or_default();
+                    let (buttons, native) = told.unwrap_or_default();
                     let Some(overlay) = new_overlay() else { continue };
                     // SAFETY: a read of the system's window colour, for a title bar that has not been seen yet
                     let plain = unsafe { GetSysColor(COLOR_WINDOW) };
@@ -1304,7 +1314,7 @@ fn look() {
                 true => FRONT_AGAIN,
                 false => READ_AGAIN,
             };
-            if !pointed && l.read.is_none_or(|at| at.elapsed() >= again) {
+            if !pointed && l.read.is_none_or(|at| !dragged && at.elapsed() >= again) {
                 if let Some(back) = read_back(h, area, frame, dpi) {
                     l.back = back;
                 }
