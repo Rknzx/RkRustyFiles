@@ -18,7 +18,6 @@ public static class W {
   [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr h, int x, int y, int w, int ht, bool r);
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(P p);
-  [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
   [StructLayout(LayoutKind.Sequential)] public struct Gui { public int size, flags; public IntPtr a, b, c, d, e, f; public int l, t, r, u; }
   [DllImport("user32.dll")] public static extern bool GetGUIThreadInfo(int thread, ref Gui i);
   [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr h, uint what);
@@ -287,23 +286,15 @@ function Under($name, $h, $own = $false) {
   Write-Host "INFO $name at rest, under the cover: $rest marks"
   Check "$name (control) Windows' buttons are seen under the cover at rest" ($rest -gt 20)
   foreach ($case in @('dragged', 'resized')) {
+    # (how far the last circle stands from the right edge: looked for now, as finding it moves the pointer, and a window held by
+    # the button would come along)
+    $beside = 0
+    if ($own) { $d = Dots $h; if ($d.yellow) { $beside = (Frame $h).Rt - $d.yellow[0] } }
     $f = Frame $h
-    if ($case -eq 'dragged') { $at = @([int](($f.L + $f.Rt) / 2), ($f.T + 12), 8, 4) } else { $at = @(($f.Rt + 3), ($f.T + 200), 6, 0) }
-    Hold $at[0] $at[1] $at[2] $at[3]
-    $mid = Frame $h
-    if ($mid.L -eq $f.L -and $mid.Rt -eq $f.Rt) {
-      # (a made-up press is now and then not taken: what stood at the point is noted, and it is pressed once more)
-      LetGo
-      $p = New-Object W+P; $p.X = $at[0]; $p.Y = $at[1]; $top = [W]::GetAncestor([W]::WindowFromPoint($p), 2)
-      $code = [W]::SendMessage($h, 0x84, [IntPtr]::Zero, [IntPtr](($at[1] -shl 16) -bor $at[0]))
-      Write-Host "INFO $name not $case by the first press: at $($at[0]),$($at[1]) is $([W]::Class($top)), this window: $($top -eq $h), its hit code there: $code"
-      Start-Sleep 1; Front $h
-      Hold $at[0] $at[1] $at[2] $at[3]
-    }
+    if ($case -eq 'dragged') { Hold ([int](($f.L + $f.Rt) / 2)) ($f.T + 12) 8 4 } else { Hold ($f.Rt + 3) ($f.T + 200) 6 0 }
     Picture "$tag-$case" $h
     if ($own) {
-      $d = Dots $h
-      $seen = if ($d.yellow) { Marks $h $b $wide ($d.yellow[0] - 12) } else { -1 }
+      $seen = if ($beside) { Marks $h $b $wide ((Frame $h).Rt - $beside - 12) } else { -1 }
       $whole = Whole $h
     } else {
       [void][W]::ShowWindow($o, 0); Start-Sleep -Milliseconds 500
