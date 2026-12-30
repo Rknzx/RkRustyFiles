@@ -23,6 +23,7 @@ public static class W {
   [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr h);
   [DllImport("user32.dll")] public static extern uint GetGuiResources(IntPtr process, uint kind);
   [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr h, int i);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr GetProp(IntPtr h, string name);
   [DllImport("user32.dll")] public static extern bool SystemParametersInfo(uint action, uint value, IntPtr data, uint how);
   [DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
   [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr h, int a, out int v, int s);
@@ -237,6 +238,63 @@ function Unstick($name, $h, $fromEdge = 0, $atLeft = $false) {
   Check "$name cover stays with a window pulled loose" ($behind -le 2)
   [void][W]::MoveWindow($h, $was.L, $was.T, $was.Rt - $was.L, $was.B - $was.T, $true); Start-Sleep 2
 }
+# where Windows draws its title bar buttons: the pixels there unlike the bare bar beside them (`$b`: DWM's word of the place,
+# from the window's own left top)
+function Marks($h, $b) {
+  $w = Rect $h; $img = Grab; $n = 0
+  $bar = $img.GetPixel(($w.L + $b.L - 12), ($w.T + [int](($b.T + $b.B) / 2)))
+  for ($y = $w.T + $b.T + 4; $y -lt $w.T + $b.B - 4; $y++) {
+    for ($x = $w.L + $b.L + 4; $x -lt $w.L + $b.Rt - 4; $x++) {
+      $p = $img.GetPixel($x, $y)
+      if (([Math]::Abs($p.R - $bar.R) + [Math]::Abs($p.G - $bar.G) + [Math]::Abs($p.B - $bar.B)) -gt 90) { $n++ }
+    }
+  }
+  $img.Dispose(); $n
+}
+# whether a window has its title bar buttons and no note that they were switched off
+function Whole($h) { ([W]::GetWindowLong($h, -16) -band 0x80000) -ne 0 -and [W]::GetProp($h, 'rustyfiles.TrafficLights.NoButtons') -eq [IntPtr]::Zero }
+# pressed at a point, pulled a little and still held
+function Hold($x, $y, $dx, $dy) {
+  MoveTo $x $y; Start-Sleep -Milliseconds 300
+  [W]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 200
+  for ($i = 1; $i -le 10; $i++) { MoveTo ($x + $i * $dx) ($y + $i * $dy); Start-Sleep -Milliseconds 20 }
+  Start-Sleep -Milliseconds 500
+}
+function LetGo { [W]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 700 }
+# what lies under the circles while a window is dragged or resized: the cover is taken away mid-move and the place looked at
+function Under($name, $h) {
+  Front $h
+  [void][W]::MoveWindow($h, 100, 80, 700, 420, $true); [void][W]::SetCursorPos(500, 700); Start-Sleep 2
+  $b = New-Object W+R; [void][W]::DwmGetWindowAttribute($h, 5, [ref]$b, 16)
+  $o = Cover $h
+  if ($o -eq [IntPtr]::Zero) { Check "$name has a cover to look under" $false; return }
+  $tag = $name -replace ' ', '-'
+  [void][W]::ShowWindow($o, 0); Start-Sleep -Milliseconds 500
+  $rest = Marks $h $b
+  [void][W]::ShowWindow($o, 4); Start-Sleep 1
+  Write-Host "INFO $name at rest, under the cover: $rest marks"
+  Check "$name (control) Windows' buttons are seen under the cover at rest" ($rest -gt 20)
+  foreach ($case in @('dragged', 'resized')) {
+    $f = Frame $h
+    if ($case -eq 'dragged') { Hold ([int](($f.L + $f.Rt) / 2)) ($f.T + 12) 8 4 } else { Hold ($f.Rt + 3) ($f.T + 200) 6 0 }
+    Picture "$tag-$case" $h
+    [void][W]::ShowWindow($o, 0); Start-Sleep -Milliseconds 500
+    $held = Marks $h $b
+    Picture "$tag-$case-no-cover" $h
+    [void][W]::ShowWindow($o, 4); Start-Sleep -Milliseconds 200
+    LetGo
+    $now = Frame $h
+    Write-Host "INFO $name held while $case, under the cover: $held marks; the window went from $($f.L),$($f.T),$($f.Rt) to $($now.L),$($now.T),$($now.Rt)"
+    Check "$name was $case" (($now.L -ne $f.L) -or ($now.Rt -ne $f.Rt))
+    Check "$name has no old button under the circles while $case" ($held -eq 0)
+    Check "$name has its buttons back after being $case" (Whole $h)
+    Start-Sleep 1
+  }
+  [void][W]::ShowWindow($o, 0); [void][W]::SetCursorPos(500, 700); Start-Sleep -Milliseconds 500
+  $after = Marks $h $b
+  [void][W]::ShowWindow($o, 4); Start-Sleep 1
+  Check "$name draws Windows' buttons again under the cover" ($after -gt 20)
+}
 function Click($x, $y) {
   [void][W]::SetCursorPos($x, $y); Start-Sleep -Milliseconds 400
   [W]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 80; [W]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
@@ -294,6 +352,7 @@ function Try-Program($name, $process, $side, $h = [IntPtr]::Zero) {
     foreach ($c in 'red', 'green', 'yellow') { Check "$name the $c circle is plain with the pointer away" (-not (HasSign $d[$c])) }
   } else {
     Check "$name no line or box beside the circles" ((Seam $name $h) -eq 0)
+    if ($process -in 'notepad', 'explorer') { Under $name $h; Front $h }
     Drag $name $h
     Front $h
     Unstick $name $h

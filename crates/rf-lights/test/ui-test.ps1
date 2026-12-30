@@ -49,6 +49,53 @@ foreach ($case in @(@('chrome-english', 'en-US', 'right'), @('chrome-hebrew', 'h
   Stop-Process -Name chrome -Force -ErrorAction SilentlyContinue; Start-Sleep 3
 }
 
+# File Explorer on Windows 10, where Windows draws its buttons as it does a plain title bar's
+if ([Environment]::OSVersion.Version.Build -lt 22000) {
+  Start-Process explorer 'C:\Windows'; Start-Sleep 8
+  $files = @([W]::Top() | Where-Object { [W]::Class($_) -eq 'CabinetWClass' -and [W]::IsWindowVisible($_) })
+  Check 'File Explorer opened' ($files.Count -gt 0)
+  if ($files.Count) { Under 'explorer' $files[0]; [void][W]::PostMessage($files[0], 0x10, [IntPtr]::Zero, [IntPtr]::Zero); Start-Sleep 2 }
+}
+
+# Chrome's picture-in-picture windows, of a video and of a page, have controls of their own: nothing is laid over them
+$work = Join-Path $env:TEMP 'pip'; New-Item -ItemType Directory -Force $work | Out-Null
+Set-Content (Join-Path $work 'pip.html') @'
+<!doctype html><meta charset=utf-8><title>pip test</title>
+<body style="margin:0;background:#ddd;height:100vh">
+<canvas id=c width=320 height=180></canvas><video id=v muted playsinline style="width:320px"></video>
+<script>
+const c = document.getElementById('c').getContext('2d'); let n = 0;
+setInterval(() => { c.fillStyle = n++ % 2 ? '#357' : '#375'; c.fillRect(0, 0, 320, 180) }, 100);
+const v = document.getElementById('v'); v.srcObject = document.getElementById('c').captureStream(10); v.play();
+document.body.onclick = e => (e.clientX < innerWidth / 2 ? v.requestPictureInPicture()
+  : documentPictureInPicture.requestWindow({ width: 300, height: 420 }).then(w => { w.document.body.style.background = '#223' }))
+  .catch(x => document.title = 'error ' + x);
+</script>
+'@
+foreach ($lang in 'he', 'en-US') {
+  Start-Process $chrome -ArgumentList "--lang=$lang", '--no-first-run', '--no-default-browser-check', '--autoplay-policy=no-user-gesture-required', "--user-data-dir=$work/$lang", '--window-position=60,40', '--window-size=900,600', "file:///$($work -replace '\\', '/')/pip.html"
+  Start-Sleep 12
+  $main = MainWindow 'chrome'
+  foreach ($kind in @(@('video', 0.25), @('page', 0.75))) {
+    Front $main
+    $r = Frame $main
+    Click ([int]($r.L + ($r.Rt - $r.L) * $kind[1])) ([int]($r.T + ($r.B - $r.T) * 0.75)); Start-Sleep 5
+    $ids = @(Get-Process chrome -ErrorAction SilentlyContinue | ForEach-Object Id)
+    $over = @([W]::Top() | Where-Object { $i = 0; [void][W]::GetWindowThreadProcessId($_, [ref]$i); $q = Frame $_
+      $ids -contains $i -and $_ -ne $main -and [W]::IsWindowVisible($_) -and ([W]::GetWindowLong($_, -20) -band 8) -ne 0 -and ($q.Rt - $q.L) -gt 150 -and ($q.B - $q.T) -gt 100 })
+    Check "$lang picture-in-picture of a $($kind[0]) opened" ($over.Count -eq 1)
+    if ($over.Count -ne 1) { continue }
+    $p = Frame $over[0]
+    MoveTo ([int](($p.L + $p.Rt) / 2)) ([int](($p.T + $p.B) / 2)); Start-Sleep 2
+    $mine = @([W]::Top() | Where-Object { [W]::Class($_) -eq 'rustyfiles.TrafficLight' -and [W]::IsWindowVisible($_) } | ForEach-Object { Rect $_ } |
+      Where-Object { $_.Rt -gt $p.L -and $_.L -lt $p.Rt -and $_.T -ge $p.T - 2 -and $_.T -lt $p.T + 8 })
+    Picture "pip-$lang-$($kind[0])" $over[0]
+    Check "$lang picture-in-picture of a $($kind[0]) has nothing laid over it" ($mine.Count -eq 0)
+    [void][W]::PostMessage($over[0], 0x10, [IntPtr]::Zero, [IntPtr]::Zero); Start-Sleep 3
+  }
+  Stop-Process -Name chrome -Force -ErrorAction SilentlyContinue; Start-Sleep 3
+}
+
 foreach ($case in @(@('rustyfiles-english', 'en', 'right'), @('rustyfiles-hebrew', 'he-IL', 'left'))) {
   $config = Join-Path $env:TEMP $case[0]
   New-Item -ItemType Directory -Force $config | Out-Null
@@ -85,7 +132,10 @@ function AtSignIn { (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentV
 function OpenAddon { Start-Process (Join-Path $dir 'trafficlights.exe') -ArgumentList '--theme', 'light', '--lang', 'en' -PassThru; Start-Sleep 3 }
 # a place inside the window (px at 100 %) is clicked
 function Press($x, $y) { $p = New-Object W+P; [void][W]::ClientToScreen((Settings), [ref]$p); Click ($p.X + $x) ($p.Y + $y) }
-$switch = @(377, 117); $reset = @(95, 457); $closer = @(283, 405); $farther = @(383, 405)
+$switch = @(377, 117); $reset = @(95, 525); $closer = @(283, 405); $farther = @(383, 405)
+# a circle's height, lower and higher: close, maximise, minimise
+function Lower($row) { Press (125 + $row * 100) 472 }
+function Higher($row) { Press (187 + $row * 100) 472 }
 function Swatch($row, $i) { @((124 + $i * 31), (172 + $row * 76)) }
 function Pick($row, $i) { $p = Swatch $row $i; Press $p[0] $p[1] }
 # the signs on offer, in order: cross, plus, minus, square, arrows, up, down, dot, none
@@ -143,7 +193,7 @@ Shot 'window-off'
 function At($x, $y) { $p = New-Object W+P; [void][W]::ClientToScreen((Settings), [ref]$p); ColourAt @(($p.X + $x), ($p.Y + $y)) }
 function Back { At 8 8 }
 function Bar { $f = Frame (Settings); ColourAt @([int](($f.L + $f.Rt) / 2), ($f.T + 8)) }
-$darkSwitch = @(377, 457)
+$darkSwitch = @(377, 525)
 # the outermost pixel in the middle of each side
 function Edges {
   $f = Frame (Settings); $x = [int](($f.L + $f.Rt) / 2); $y = [int](($f.T + $f.B) / 2)
@@ -331,6 +381,21 @@ if ($n.red -and $n.green -and $n.yellow -and $r.red -and $r.green -and $r.yellow
       Picture "gap-$($case[3])-$($where[0] -replace ' ', '-')" $where[1]
     }
   }
+  # each circle's height: close a little up, hide as far down as it goes
+  Front (Settings)
+  foreach ($i in 1..3) { Higher 0 }
+  foreach ($i in 1..10) { Lower 2 }
+  Check 'the chosen heights are kept' ((Chosen 'CloseLift') -eq 3 -and (Chosen 'MaximiseLift') -eq 0 -and (Chosen 'MinimiseLift') -eq -8)
+  Shot 'window-heights'
+  foreach ($where in @(@('another program', $note), @('rustyfiles', $rusty))) {
+    Front $where[1]; $d = Dots $where[1]
+    if (-not ($d.red -and $d.green -and $d.yellow)) { Check "heights: three circles in $($where[0])" $false; continue }
+    $up = $d.green[1] - $d.red[1]; $down = $d.yellow[1] - $d.green[1]
+    Write-Host "INFO heights in $($where[0]): red $up px above green, yellow $down px below it"
+    Check "in $($where[0]) the close circle stands higher" ($up -ge 2 -and $up -le 4)
+    Check "in $($where[0]) the hide circle stands lower" ($down -ge 6 -and $down -le 9)
+    Picture "heights-$($where[0] -replace ' ', '-')" $where[1]
+  }
   # a circle that was moved still does its job, where it now is
   Front $note; $d = Dots $note; $was = [W]::IsZoomed($note)
   Click $d.green[0] $d.green[1]
@@ -338,7 +403,7 @@ if ($n.red -and $n.green -and $n.yellow -and $r.red -and $r.green -and $r.yellow
   [void][W]::ShowWindow($note, 9); Start-Sleep 1
   Front (Settings)
   Press $reset[0] $reset[1]; Start-Sleep 1
-  Check 'reset puts signs and gap back' ((Chosen 'CloseSign') -eq 0 -and (Chosen 'MaximiseSign') -eq 1 -and (Chosen 'MinimiseSign') -eq 2 -and (Chosen 'Gap') -eq 8)
+  Check 'reset puts signs, gap and heights back' ((Chosen 'CloseSign') -eq 0 -and (Chosen 'MaximiseSign') -eq 1 -and (Chosen 'MinimiseSign') -eq 2 -and (Chosen 'Gap') -eq 8 -and (Chosen 'CloseLift') -eq 0 -and (Chosen 'MinimiseLift') -eq 0)
   [void][W]::PostMessage((Settings), 0x10, [IntPtr]::Zero, [IntPtr]::Zero); Start-Sleep 1
 } else {
   Check 'circles in both places to try signs and gap on' $false
@@ -376,6 +441,26 @@ if (Running) {
   Start-Sleep 20
   $p = Get-Process -Id $id
   Write-Host "INFO memory $([int]($p.WorkingSet64 / 1MB)) MB, handles $handles then $($p.HandleCount), processor seconds in 20 quiet seconds: $([Math]::Round($p.CPU - $seconds, 2))"
+}
+
+# ended or killed in the middle of a drag: the window has its buttons again, at once or at the next start
+if (Running) {
+  Start-Process notepad; Start-Sleep 8; $note = MainWindow 'notepad'
+  [void][W]::MoveWindow($note, 100, 80, 700, 420, $true); Front $note
+  $f = Frame $note; Hold ([int](($f.L + $f.Rt) / 2)) ($f.T + 12) 6 3
+  Check 'mid-drag the window buttons are switched off' (-not (Whole $note))
+  [void][W]::PostMessage((Window 'rustyfiles.TrafficLights'), 0x10, [IntPtr]::Zero, [IntPtr]::Zero); Start-Sleep 2
+  Check 'ended mid-drag, the add-on gives them back' ((Whole $note) -and -not (Running))
+  LetGo
+  Start-Process (Join-Path $dir 'trafficlights.exe') -ArgumentList '--start'; Start-Sleep 4
+  $f = Frame $note; Hold ([int](($f.L + $f.Rt) / 2)) ($f.T + 12) 6 3
+  $id = 0; [void][W]::GetWindowThreadProcessId((Window 'rustyfiles.TrafficLights'), [ref]$id)
+  Stop-Process -Id $id -Force; Start-Sleep 1
+  LetGo
+  Check 'killed mid-drag, they stay off for the moment' (-not (Whole $note))
+  Start-Process (Join-Path $dir 'trafficlights.exe') -ArgumentList '--start'; Start-Sleep 4
+  Check 'and the next start gives them back' (Whole $note)
+  Stop-Process -Name notepad -Force -ErrorAction SilentlyContinue
 }
 
 # switched off from the window: rustyfiles has its ordinary buttons again; and on once more, straight away

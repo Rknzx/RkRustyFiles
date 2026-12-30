@@ -1,5 +1,5 @@
-//! The add-on's window, which Open shows: a switch for the circles, each one's colour and the sign it shows under the pointer,
-//! the gap between them, and dark or light for the window.
+//! The add-on's window, which Open shows: a switch for the circles, each one's colour, the sign it shows under the pointer and
+//! how high it stands, the gap between them, and dark or light for the window.
 //!
 //! It draws its whole self, top bar and close button too: a window with Windows' own frame gets a thin line around it, which
 //! shows light on black, and Windows 10 has no way to give it another colour.
@@ -27,7 +27,7 @@ pub const CLASS: PCWSTR = w!("rustyfiles.TrafficLights.Settings");
 
 // Where everything stands, in px at 100 %. `test/ui-test.ps1` clicks at these places.
 const WIDTH: i32 = 420;
-const HEIGHT: i32 = 490;
+const HEIGHT: i32 = 558;
 /// The height of the top bar the window is moved by, and the close button at its right end.
 const BAR: i32 = 32;
 const CLOSE: [i32; 4] = [WIDTH - 46, 0, 46, BAR];
@@ -43,8 +43,13 @@ const SWATCH_STEP: i32 = 31;
 const SWATCH: i32 = 11;
 const CLOSER: [i32; 4] = [266, 390, 34, 30];
 const FARTHER: [i32; 4] = [366, 390, 34, 30];
-const RESET: [i32; 4] = [20, 440, 150, 34];
-const DARK_SWITCH: [i32; 4] = [354, 444, 46, 26];
+// Each circle's height, side by side: its name, and under it lower, how far, and higher.
+const HEIGHT_NAMES: i32 = 436;
+const HEIGHTS: i32 = 458;
+const HEIGHT_LEFT: i32 = 112;
+const HEIGHT_STEP: i32 = 100;
+const RESET: [i32; 4] = [20, 508, 150, 34];
+const DARK_SWITCH: [i32; 4] = [354, 512, 46, 26];
 /// (Windows has no name for it here)
 const WM_MOUSELEAVE: u32 = 0x02a3;
 
@@ -60,6 +65,8 @@ enum Spot {
     Sign(usize, usize),
     Closer,
     Farther,
+    Lower(usize),
+    Higher(usize),
     Reset,
     Dark,
     Close,
@@ -92,6 +99,15 @@ fn sign_place(row: usize, i: usize) -> (i32, i32) {
     (SWATCH_LEFT + i as i32 * SWATCH_STEP, ROWS_TOP + row as i32 * BLOCK + SIGN_LINE)
 }
 
+/// The two buttons of a circle's height.
+fn lower(row: usize) -> [i32; 4] {
+    [HEIGHT_LEFT + row as i32 * HEIGHT_STEP, HEIGHTS, 26, 28]
+}
+
+fn higher(row: usize) -> [i32; 4] {
+    [HEIGHT_LEFT + 62 + row as i32 * HEIGHT_STEP, HEIGHTS, 26, 28]
+}
+
 fn within(r: [i32; 4], x: i32, y: i32) -> bool {
     x >= r[0] && x < r[0] + r[2] && y >= r[1] && y < r[1] + r[3]
 }
@@ -115,6 +131,14 @@ fn spot_at(x: i32, y: i32) -> Option<Spot> {
     }
     if within(DARK_SWITCH, x, y) {
         return Some(Spot::Dark);
+    }
+    for row in 0..3 {
+        if within(lower(row), x, y) {
+            return Some(Spot::Lower(row));
+        }
+        if within(higher(row), x, y) {
+            return Some(Spot::Higher(row));
+        }
     }
     let on = |(cx, cy): (i32, i32)| (x - cx).pow(2) + (y - cy).pow(2) <= (SWATCH + 3).pow(2);
     for row in 0..3 {
@@ -231,7 +255,7 @@ fn draw_shapes(c: &mut Canvas, ui: &Ui, theme: &Theme) {
     let [l, t, w, h] = PREVIEW;
     c.round(l as f32, t as f32, w as f32, h as f32, 10.0, theme.panel);
     for (i, colour) in look.colours.into_iter().enumerate() {
-        let (x, y) = (l + w - 18 - i as i32 * look.step(), t + h / 2);
+        let (x, y) = (l + w - 18 - i as i32 * look.step(), t + h / 2 - look.lift[i]);
         c.circle(x, y, 6, colour);
         c.sign(x, y, 6, look.signs[i], look::ink(colour));
     }
@@ -299,6 +323,23 @@ fn draw_shapes(c: &mut Canvas, ui: &Ui, theme: &Theme) {
         }
     }
     rule(c, 430.0);
+    // each circle's height; faint where there is no further to go
+    for (row, &lift) in look.lift.iter().enumerate() {
+        for (button, spot, end, up) in [(lower(row), Spot::Lower(row), -look::MOST_LIFT, false), (higher(row), Spot::Higher(row), look::MOST_LIFT, true)] {
+            let [l, t, w, h] = button.map(|v| v as f32);
+            let at_end = lift == end;
+            c.round(l, t, w, h, 8.0, if hovered(spot) && !at_end { theme.line } else { theme.panel });
+            let colour = if at_end { theme.faint } else { theme.text };
+            // (an arrow head, up or down, a row of the screen at a time)
+            let (x, y) = (l + w / 2.0, t + h / 2.0);
+            for i in 0..6 {
+                let half = i as f32 + 0.5;
+                let row_y = if up { y - 3.0 + i as f32 } else { y + 2.0 - i as f32 };
+                c.round(x - half, row_y, 2.0 * half, 1.0, 0.0, colour);
+            }
+        }
+    }
+    rule(c, 496.0);
     let [l, t, w, h] = RESET;
     let fill = if hovered(Spot::Reset) { theme.line } else { theme.panel };
     c.round(l as f32, t as f32, w as f32, h as f32, 8.0, fill);
@@ -339,6 +380,13 @@ fn draw_text(dc: HDC, ui: &Ui, theme: &Theme, scale: f32) {
     }
     write("Gap between circles", plain, theme.text, [20, CLOSER[1], 230, CLOSER[3]], DT_LEFT);
     write(&format!("{} px", ui.look.gap), plain, theme.text, [CLOSER[0] + CLOSER[2], CLOSER[1], FARTHER[0] - CLOSER[0] - CLOSER[2], CLOSER[3]], DT_CENTER);
+    write("Height", plain, theme.text, [20, HEIGHTS, 80, 28], DT_LEFT);
+    for (row, (name, &lift)) in NAMES.iter().zip(&ui.look.lift).enumerate() {
+        let left = lower(row)[0];
+        write(name, small, theme.faint, [left, HEIGHT_NAMES, 88, 18], DT_CENTER);
+        let far = if lift == 0 { "0".to_string() } else { format!("{lift:+}") };
+        write(&far, plain, theme.text, [left + 26, HEIGHTS, 36, 28], DT_CENTER);
+    }
     write("Reset to defaults", plain, theme.text, RESET, DT_CENTER);
     write("Dark mode", plain, theme.text, [DARK_SWITCH[0] - 112, RESET[1], 100, RESET[3]], DT_RIGHT);
     for f in [large, bold, plain, small, glyphs] {
@@ -450,6 +498,11 @@ fn clicked(h: HWND, spot: Spot) {
         }
         Spot::Closer | Spot::Farther => {
             look.gap = if spot == Spot::Closer { look.gap.saturating_sub(look::GAP_STEP) } else { look.gap + look::GAP_STEP }.clamp(look::LEAST_GAP, look::MOST_GAP);
+            set_look(h, look);
+        }
+        Spot::Lower(row) | Spot::Higher(row) => {
+            let step = if spot == Spot::Higher(row) { 1 } else { -1 };
+            look.lift[row] = (look.lift[row] + step).clamp(-look::MOST_LIFT, look::MOST_LIFT);
             set_look(h, look);
         }
         Spot::Reset => set_look(h, look::DEFAULT),

@@ -59,7 +59,7 @@ pub struct TitleBar {
 const DOTS: &str = "traffic-lights";
 
 /// A window button as one of the Traffic Lights add-on's dots. Only the dot itself is a button, everything round it moves the
-/// window; the size, colours, signs and gap are the ones the add-on draws over other programs' windows.
+/// window; the size, colours, signs, heights and gap are the ones the add-on draws over other programs' windows.
 fn dot(button: WindowButton, labels: Labels, maximized: bool, look: Dots) -> Stateful<Div> {
     let (area, _, name) = labels.control(button, maximized);
     let i = match button {
@@ -71,7 +71,7 @@ fn dot(button: WindowButton, labels: Labels, maximized: bool, look: Dots) -> Sta
     // (darker under the pointer, as the add-on draws it)
     let under = lights::darker(fill);
     let ink = lights::ink(fill);
-    let dot = h_flex().id("dot").size(px(12.)).justify_center().rounded_full().bg(rgb(fill))
+    let dot = h_flex().id("dot").size(px(12.)).relative().top(px(-look.lift[i] as f32)).justify_center().rounded_full().bg(rgb(fill))
         .hover(move |s| s.bg(rgb(under)))
         .window_control_area(area)
         // (the sign on the circle while the pointer is on the three, as on a Mac)
