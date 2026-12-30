@@ -8,7 +8,7 @@ on:
       what:
         description: What to run. speed (measure against the released build), profile, use (ui-test.ps1), stress (stress.ps1) or tests (both)
         type: choice
-        options: [speed, profile, use, stress, tests]
+        options: [speed, profile, use, stress, tests, lab]
         default: speed
       only:
         description: With stress, run only the section whose name contains this
@@ -113,3 +113,25 @@ jobs:
         env:
           ONLY: ${{ inputs.only }}
         run: ./crates/rf-lights/test/stress.ps1 -Addon target/release/trafficlights.exe -Only $env:ONLY
+
+  lab:
+    if: inputs.what == 'lab'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: The released build
+        shell: pwsh
+        run: |
+          Invoke-WebRequest https://github.com/${{ github.repository }}/releases/download/addon-trafficlights-v0.2.5/trafficlights-0.2.5-x64.zip -OutFile now.zip
+          Expand-Archive now.zip now
+      - name: Look
+        shell: pwsh
+        timeout-minutes: 20
+        run: ./crates/rf-lights/test/lab.ps1 -Addon (Resolve-Path now/trafficlights.exe)
