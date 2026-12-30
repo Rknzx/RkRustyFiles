@@ -573,7 +573,7 @@ fn caption_labels() -> Labels {
 
 /// The dots to draw while the Traffic Lights add-on is running; `None` while it is not. It holds this name, and leaves rustyfiles'
 /// windows to rustyfiles, which draws the dots itself: they are part of the window, so they move with it and stand on its own
-/// background. The colours are the ones chosen in the add-on's window (`rf-lights/src/colours.rs` has the same names and defaults).
+/// background. Their look is the one chosen in the add-on's window (`rf-lights/src/look.rs`).
 fn read_traffic_lights() -> Option<Dots> {
     #[cfg(windows)]
     {
@@ -584,11 +584,7 @@ fn read_traffic_lights() -> Option<Dots> {
                 .map(|h| windows::Win32::Foundation::CloseHandle(h))
                 .is_ok()
         };
-        on.then(|| {
-            let key = windows_registry::CURRENT_USER.open(r"Software\rustyfiles\TrafficLights").ok();
-            let colour = |name, plain| key.as_ref().and_then(|k| k.get_u32(name).ok()).map_or(plain, |c| c & 0x00ff_ffff);
-            Dots { close: colour("Close", 0xff5f57), maximize: colour("Maximise", 0x28c840), minimize: colour("Minimise", 0xfebc2e) }
-        })
+        on.then(rf_lights::look::load)
     }
     #[cfg(not(windows))]
     None
@@ -607,7 +603,7 @@ fn traffic_lights() -> Option<Dots> {
     })
 }
 
-/// Looks a few times a second whether the add-on was switched on or off, or given other colours, and draws every window again then.
+/// Looks a few times a second whether the add-on was switched on or off, or given another look, and draws every window again then.
 pub(crate) fn watch_traffic_lights(cx: &mut App) {
     cx.spawn(async move |cx| {
         loop {

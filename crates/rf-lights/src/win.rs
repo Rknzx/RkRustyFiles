@@ -11,16 +11,17 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::SystemServices::MK_LBUTTON;
 use windows::Win32::System::Threading::{AttachThreadInput, CreateMutexW, GetCurrentProcess, GetCurrentThreadId, OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, QueryFullProcessImageNameW, WaitForSingleObject};
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook};
-use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetProcessDpiAwarenessContext};
+use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, GetSystemMetricsForDpi, SetProcessDpiAwarenessContext};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, GetKeyboardState, ReleaseCapture, SetCapture, SetKeyboardState, VK_LBUTTON, VK_RBUTTON};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, PCWSTR, w};
 
-use crate::{colours, settings};
+use crate::settings;
+use rf_lights::look::{self, Look};
 
 const CONTROL: PCWSTR = w!("rustyfiles.TrafficLights");
-/// Asks the running copy to read the colours again.
-const COLOURS_CHANGED: u32 = WM_APP + 1;
+/// Asks the running copy to read the circles' look again.
+const LOOK_CHANGED: u32 = WM_APP + 1;
 const LIGHTS: PCWSTR = w!("rustyfiles.TrafficLight");
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const RUN_NAME: &str = "rustyfiles Traffic Lights";
@@ -72,7 +73,7 @@ struct Picture {
     size: (i32, i32),
     spots: Vec<Spot>,
     back: Vec<u32>,
-    colours: [u32; 3],
+    look: Look,
     /// The circle under the pointer.
     under: Option<usize>,
     /// The pointer is on the circles or between them: they show their signs, as on a Mac.
@@ -135,7 +136,7 @@ thread_local! {
     static MOVING: Cell<isize> = const { Cell::new(0) };
     static FRESH_UNTIL: Cell<Option<Instant>> = const { Cell::new(None) };
     static FRONT_FRESH_UNTIL: Cell<Option<Instant>> = const { Cell::new(None) };
-    static COLOURS: Cell<[u32; 3]> = const { Cell::new(colours::DEFAULT) };
+    static LOOK: Cell<Look> = const { Cell::new(look::DEFAULT) };
     /// The file this program runs from, links followed, as it was at the start; and the newer version last started from here.
     static OWN: RefCell<PathBuf> = const { RefCell::new(PathBuf::new()) };
     static TRIED: RefCell<String> = const { RefCell::new(String::new()) };
@@ -223,12 +224,12 @@ pub fn stop_running() -> bool {
     }
 }
 
-/// Tells the running copy that the colours changed.
-pub fn tell_colours() {
+/// Tells the running copy that the circles' look changed.
+pub fn tell_look() {
     // SAFETY: a message without pointers to a window that may be gone, which fails harmlessly
     unsafe {
         if let Ok(other) = FindWindowW(CONTROL, None) {
-            let _ = PostMessageW(Some(other), COLOURS_CHANGED, WPARAM(0), LPARAM(0));
+            let _ = PostMessageW(Some(other), LOOK_CHANGED, WPARAM(0), LPARAM(0));
         }
     }
 }
@@ -245,7 +246,7 @@ pub fn run() {
                 let _ = PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0));
             }
         }
-        colours::forget();
+        look::forget();
         return;
     }
     // (opened by hand, or by rustyfiles' Open: the window; `--start` draws the circles)
@@ -264,7 +265,7 @@ pub fn run() {
         if GetLastError() == ERROR_ALREADY_EXISTS {
             return;
         }
-        COLOURS.set(colours::load());
+        LOOK.set(look::load());
         let Ok(module) = GetModuleHandleW(None) else { return };
         for (name, procedure) in [(CONTROL, control_proc as unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT), (LIGHTS, light_proc)] {
             let class = WNDCLASSEXW { cbSize: size_of::<WNDCLASSEXW>() as u32, style: CS_DBLCLKS, lpfnWndProc: Some(procedure), hInstance: module.into(), lpszClassName: name, hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(), ..Default::default() };
@@ -528,8 +529,8 @@ unsafe extern "system" fn control_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) 
                 freshen();
                 DefWindowProcW(h, m, wp, lp)
             }
-            COLOURS_CHANGED => {
-                COLOURS.set(colours::load());
+            LOOK_CHANGED => {
+                LOOK.set(look::load());
                 look();
                 LRESULT(0)
             }
@@ -629,7 +630,10 @@ fn standard_title_bar(h: HWND, frame: RECT) -> bool {
     let mut top = POINT::default();
     // SAFETY: plain reads
     let (read, dpi) = unsafe { (ClientToScreen(h, &mut top).as_bool(), GetDpiForWindow(h).max(96) as i32) };
-    read && top.y - frame.top >= 24 * dpi / 96
+    // (the height Windows gives a title bar at this scale: 23 px at 100 %, which is all of it that shows of a maximised window)
+    // SAFETY: a plain read
+    let caption = unsafe { GetSystemMetricsForDpi(SM_CYCAPTION, dpi as u32) };
+    read && top.y - frame.top >= caption - 1
 }
 
 /// How far Windows trusts a process (its integrity level); `None` when that cannot be read.
@@ -727,11 +731,13 @@ fn windows_buttons(h: HWND, frame: RECT) -> Vec<Button> {
     }
     let wide = bounds.right - bounds.left;
     let tall = bounds.bottom - bounds.top;
-    if !read || style & WS_CAPTION.0 != WS_CAPTION.0 || style & WS_SYSMENU.0 == 0 || wide <= 0 || tall <= 0 || wide > frame.right - frame.left {
+    // (down to the buttons' own foot: a maximised window has part of them above the screen, and their full height reached
+    // past the title bar into the program's own area)
+    let height = window.top + bounds.bottom - frame.top;
+    if !read || style & WS_CAPTION.0 != WS_CAPTION.0 || style & WS_SYSMENU.0 == 0 || wide <= 0 || tall <= 0 || height <= 0 || wide > frame.right - frame.left {
         return Vec::new();
     }
     let left = window.left + bounds.left - frame.left;
-    let height = (window.top + bounds.bottom - frame.top).max(tall);
     let mut kinds = if style & (WS_MINIMIZEBOX.0 | WS_MAXIMIZEBOX.0) == 0 { vec![Kind::Close] } else { vec![Kind::Minimise, Kind::Maximise, Kind::Close] };
     if from_left {
         kinds.reverse();
@@ -801,20 +807,23 @@ fn agreed(columns: &[u32]) -> u32 {
     }
 }
 
-/// The circles for a set of buttons, close together, in the places Windows has them: close at the window's outer corner (red),
-/// then size (green), then hide (yellow), whichever side the program has its buttons on. `area` is what the overlay covers
-/// (screen px).
-fn spots_of(area: RECT, frame: RECT, buttons: &[Button], dpi: i32) -> Vec<Spot> {
+/// The circles for a set of buttons, side by side, in the places Windows has them: close at the window's outer corner (red),
+/// then size (green), then hide (yellow), whichever side the program has its buttons on. They stand `step` apart (middle to
+/// middle, px at 100 %), closer where the buttons they cover leave less room. `area` is what the overlay covers (screen px).
+fn spots_of(area: RECT, frame: RECT, buttons: &[Button], dpi: i32, step: i32) -> Vec<Spot> {
     let px = |v: i32| v * dpi / 96;
     let tall = buttons.iter().map(|b| b.height).max().unwrap_or(0);
     let low = buttons.iter().map(|b| b.left).min().unwrap_or(0);
     let at_left = low < (frame.right - frame.left) / 2;
-    [Kind::Close, Kind::Maximise, Kind::Minimise]
+    let kinds: Vec<Kind> = [Kind::Close, Kind::Maximise, Kind::Minimise].into_iter().filter(|k| buttons.iter().any(|b| b.kind == *k)).collect();
+    // (the last circle, its own half and a little air stay inside the cover)
+    let room = if at_left { area.right - frame.left } else { frame.right - area.left };
+    let step = px(step).min((room - px(18 + 8)) / (kinds.len() as i32 - 1).max(1)).max(px(look::DIAMETER as i32));
+    kinds
         .into_iter()
-        .filter(|k| buttons.iter().any(|b| b.kind == *k))
         .enumerate()
         .map(|(i, kind)| {
-            let from_edge = px(18) + i as i32 * px(20);
+            let from_edge = px(18) + i as i32 * step;
             let x = if at_left { frame.left + from_edge } else { frame.right - from_edge };
             Spot { kind, x: x - area.left, y: frame.top + tall / 2 - area.top, reach: px(6), dead: false }
         })
@@ -848,22 +857,6 @@ fn not_offered(h: HWND) -> [bool; 3] {
     [false, style & WS_MAXIMIZEBOX.0 == 0, style & WS_MINIMIZEBOX.0 == 0]
 }
 
-/// How much of a pixel, `dx` and `dy` from a circle's middle, its sign covers: a cross, a plus or a dash of thin strokes.
-fn sign(kind: Kind, dx: f32, dy: f32, scale: f32) -> f32 {
-    let strokes: &[[f32; 4]] = match kind {
-        Kind::Close => &[[-2.6, -2.6, 2.6, 2.6], [-2.6, 2.6, 2.6, -2.6]],
-        Kind::Maximise => &[[-3.2, 0.0, 3.2, 0.0], [0.0, -3.2, 0.0, 3.2]],
-        Kind::Minimise => &[[-3.2, 0.0, 3.2, 0.0]],
-    };
-    let away = strokes.iter().map(|s| {
-        let [ax, ay, bx, by] = s.map(|v| v * scale);
-        let (vx, vy) = (bx - ax, by - ay);
-        let along = (((dx - ax) * vx + (dy - ay) * vy) / (vx * vx + vy * vy)).clamp(0.0, 1.0);
-        ((dx - ax - along * vx).powi(2) + (dy - ay - along * vy).powi(2)).sqrt()
-    });
-    (0.75 * scale + 0.5 - away.fold(f32::MAX, f32::min)).clamp(0.0, 1.0)
-}
-
 /// Draws the circles into the overlay, over `area` (screen px), on the title bar's own colour.
 fn draw(overlay: HWND, area: RECT, picture: &Picture, dpi: i32) {
     let (w, h) = (area.right - area.left, area.bottom - area.top);
@@ -892,12 +885,12 @@ fn draw(overlay: HWND, area: RECT, picture: &Picture, dpi: i32) {
                             continue;
                         }
                         let mut chosen = if b.dead {
-                            colours::grey(picture.back.get(b.y.max(0) as usize).copied().unwrap_or(back))
+                            look::grey(picture.back.get(b.y.max(0) as usize).copied().unwrap_or(back))
                         } else {
-                            picture.colours[b.kind as usize]
+                            picture.look.colours[b.kind as usize]
                         };
                         if picture.under == Some(i) && !b.dead {
-                            chosen = colours::darker(chosen);
+                            chosen = look::darker(chosen);
                         }
                         let mut blend = |colour: u32, cover: f32| {
                             for (k, shift) in [16, 8, 0].into_iter().enumerate() {
@@ -906,7 +899,7 @@ fn draw(overlay: HWND, area: RECT, picture: &Picture, dpi: i32) {
                         };
                         blend(chosen, cover);
                         if picture.signs && !b.dead {
-                            blend(colours::ink(picture.colours[b.kind as usize]), sign(b.kind, dx, dy, dpi as f32 / 96.0));
+                            blend(look::ink(picture.look.colours[b.kind as usize]), picture.look.signs[b.kind as usize].coverage(dx, dy, dpi as f32 / 96.0));
                         }
                     }
                     // (next to nothing is painted on the window's own border: it is seen, and the pointer is still taken)
@@ -962,7 +955,8 @@ fn paint(l: &mut Lights, area: RECT, frame: RECT, dpi: i32) {
     let mut pointer = POINT::default();
     // SAFETY: plain read
     let _ = unsafe { GetCursorPos(&mut pointer) };
-    l.spots = spots_of(area, frame, &l.buttons, dpi);
+    let look = LOOK.get();
+    l.spots = spots_of(area, frame, &l.buttons, dpi, look.step());
     for spot in &mut l.spots {
         spot.dead = l.dead[spot.kind as usize];
     }
@@ -976,7 +970,7 @@ fn paint(l: &mut Lights, area: RECT, frame: RECT, dpi: i32) {
     // SAFETY: a plain look-up of what is at a point
     let signs = among && unsafe { WindowFromPoint(pointer) } == l.overlay;
     let edges = (area.left <= frame.left, area.right >= frame.right);
-    let picture = Picture { size: (area.right - area.left, area.bottom - area.top), spots: l.spots.clone(), back: l.back.clone(), colours: COLOURS.get(), under, signs, edges };
+    let picture = Picture { size: (area.right - area.left, area.bottom - area.top), spots: l.spots.clone(), back: l.back.clone(), look, under, signs, edges };
     if l.drawn.as_ref() != Some(&picture) {
         draw(l.overlay, area, &picture, dpi);
         l.drawn = Some(picture);

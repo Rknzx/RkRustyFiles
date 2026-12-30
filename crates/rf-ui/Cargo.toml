@@ -8,6 +8,7 @@ publish.workspace = true
 [dependencies]
 data-url = "0.3"
 gpui.workspace = true
+rf-lights = { path = "../rf-lights" }
 markdown = "1.0.0"
 unicode-bidi = "0.3"
 unicode-segmentation = "1"

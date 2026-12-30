@@ -8,6 +8,28 @@ $root = Join-Path $env:TEMP 'addons'
 $dir = Join-Path $root 'trafficlights/test'
 New-Item -ItemType Directory -Force $dir | Out-Null
 Copy-Item $Addon (Join-Path $dir 'trafficlights.exe')
+# the program has an icon of its own, and a shortcut to it (as rustyfiles puts one on the desktop) shows it
+function IconDots($path) {
+  $bits = [System.Drawing.Icon]::ExtractAssociatedIcon($path).ToBitmap()
+  foreach ($want in @(@(255, 95, 87), @(40, 200, 64), @(254, 188, 46))) {
+    $n = 0
+    for ($y = 0; $y -lt $bits.Height; $y++) { for ($x = 0; $x -lt $bits.Width; $x++) {
+      $p = $bits.GetPixel($x, $y)
+      if ($p.A -gt 200 -and [Math]::Abs($p.R - $want[0]) + [Math]::Abs($p.G - $want[1]) + [Math]::Abs($p.B - $want[2]) -lt 60) { $n++ }
+    } }
+    $n
+  }
+}
+$exe = Join-Path $dir 'trafficlights.exe'
+$link = Join-Path ([Environment]::GetFolderPath('Desktop')) 'Traffic Lights.lnk'
+$shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($link); $shortcut.TargetPath = $exe; $shortcut.Save()
+foreach ($what in @(@('the program', $exe), @('its desktop shortcut', $link))) {
+  $n = @(IconDots $what[1])
+  Write-Host "INFO $($what[0]) icon has $($n -join ', ') pixels of red, green, yellow"
+  Check "$($what[0]) shows the add-on's icon" (@($n | Where-Object { $_ -ge 6 }).Count -eq 3)
+}
+Remove-Item $link
+
 $lights = Start-Process (Join-Path $dir 'trafficlights.exe') -ArgumentList '--start' -PassThru
 # as on a person's PC: a window being dragged moves with the mouse (a server moves only its outline until it is let go of)
 [void][W]::SystemParametersInfo(0x25, 1, [IntPtr]::Zero, 2)
@@ -63,9 +85,11 @@ function AtSignIn { (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentV
 function OpenAddon { Start-Process (Join-Path $dir 'trafficlights.exe') -ArgumentList '--theme', 'light', '--lang', 'en' -PassThru; Start-Sleep 3 }
 # a place inside the window (px at 100 %) is clicked
 function Press($x, $y) { $p = New-Object W+P; [void][W]::ClientToScreen((Settings), [ref]$p); Click ($p.X + $x) ($p.Y + $y) }
-$switch = @(377, 117); $reset = @(85, 353)
-function Swatch($row, $i) { @((124 + $i * 31), (193 + $row * 50)) }
+$switch = @(377, 117); $reset = @(95, 457); $closer = @(283, 405); $farther = @(383, 405)
+function Swatch($row, $i) { @((124 + $i * 31), (172 + $row * 76)) }
 function Pick($row, $i) { $p = Swatch $row $i; Press $p[0] $p[1] }
+# the signs on offer, in order: cross, plus, minus, square, arrows, up, down, dot, none
+function PickSign($row, $i) { Press (124 + $i * 31) (204 + $row * 76) }
 # the colour window is looked at, and its OK pressed
 function Answer($box, $name) {
   [void][W]::SetCursorPos(40, 600); Start-Sleep -Milliseconds 300
@@ -119,7 +143,7 @@ Shot 'window-off'
 function At($x, $y) { $p = New-Object W+P; [void][W]::ClientToScreen((Settings), [ref]$p); ColourAt @(($p.X + $x), ($p.Y + $y)) }
 function Back { At 8 8 }
 function Bar { $f = Frame (Settings); ColourAt @([int](($f.L + $f.Rt) / 2), ($f.T + 8)) }
-$darkSwitch = @(377, 353)
+$darkSwitch = @(377, 457)
 # the outermost pixel in the middle of each side
 function Edges {
   $f = Frame (Settings); $x = [int](($f.L + $f.Rt) / 2); $y = [int](($f.T + $f.B) / 2)
@@ -224,6 +248,90 @@ if ($r.red -and $r.green -and $r.yellow -and $n.red -and $n.green -and $n.yellow
   Both 'red again' $n.red $r.red 'ff5f57'
   Both 'green again' $n.green $r.green '28c840'
   Pick 0 6; Start-Sleep 1
+}
+Press $reset[0] $reset[1]; Start-Sleep 1
+
+# the pixels of a sign: what on the circle is not the circle's own colour, the pointer resting between two circles so that
+# all three show their signs and none is darkened
+function Signs($d, $name, $h) {
+  [void][W]::SetCursorPos([int](($d.red[0] + $d.green[0]) / 2), $d.red[1]); Start-Sleep -Milliseconds 900
+  $img = Grab; $all = @{}
+  foreach ($c in 'red', 'green', 'yellow') {
+    $ring = $img.GetPixel($d[$c][0], ($d[$c][1] - 5)); $ink = @()
+    for ($y = -4; $y -le 4; $y++) { for ($x = -4; $x -le 4; $x++) {
+      if ($x * $x + $y * $y -gt 20) { continue }
+      $p = $img.GetPixel(($d[$c][0] + $x), ($d[$c][1] + $y))
+      if ([Math]::Abs($p.R - $ring.R) + [Math]::Abs($p.G - $ring.G) + [Math]::Abs($p.B - $ring.B) -gt 60) { $ink += "$x,$y" }
+    } }
+    $all[$c] = $ink
+  }
+  $img.Dispose()
+  Picture "signs-$name" $h
+  $all
+}
+# how many pixels two signs differ by, the second moved by up to one pixel to make the best of it
+function Unlike($one, $two) {
+  $best = 99
+  foreach ($mx in -1, 0, 1) { foreach ($my in -1, 0, 1) {
+    $moved = @($two | ForEach-Object { $x, $y = $_ -split ','; "$([int]$x + $mx),$([int]$y + $my)" })
+    $d = @($one | Where-Object { $moved -notcontains $_ }).Count + @($moved | Where-Object { $one -notcontains $_ }).Count
+    if ($d -lt $best) { $best = $d }
+  } }
+  $best
+}
+# (beside the settings window, which is in the middle of the screen)
+[void][W]::MoveWindow($note, 0, 0, 600, 130, $true)
+Front $note; $n = Dots $note; Front $rusty; $r = Dots $rusty
+if ($n.red -and $n.green -and $n.yellow -and $r.red -and $r.green -and $r.yellow) {
+  $first = OpenAddon
+  Front $note; $plain = Signs $n 'default-notepad' $note
+  Front $rusty; $theirs = Signs $r 'default-rustyfiles' $rusty
+  foreach ($c in 'red', 'green', 'yellow') {
+    Write-Host "INFO default $c sign: $($plain[$c].Count) pixels in notepad, $($theirs[$c].Count) in rustyfiles, $(Unlike $plain[$c] $theirs[$c]) unlike"
+    Check "the $c circle's sign is the same in rustyfiles as elsewhere" ($plain[$c].Count -gt 3 -and (Unlike $plain[$c] $theirs[$c]) -le 4)
+  }
+  Front (Settings)
+  PickSign 0 4; PickSign 1 5; PickSign 2 7
+  Check 'the chosen signs are kept' ((Chosen 'CloseSign') -eq 4 -and (Chosen 'MaximiseSign') -eq 5 -and (Chosen 'MinimiseSign') -eq 7)
+  Shot 'window-signs'
+  Front $note; $new = Signs $n 'chosen-notepad' $note
+  Front $rusty; $theirs = Signs $r 'chosen-rustyfiles' $rusty
+  foreach ($c in 'red', 'green', 'yellow') {
+    Write-Host "INFO chosen $c sign: $($new[$c].Count) pixels in notepad, $(Unlike $plain[$c] $new[$c]) unlike the usual one, $(Unlike $new[$c] $theirs[$c]) unlike rustyfiles'"
+    Check "the $c circle shows the sign chosen for it" ($new[$c].Count -gt 3 -and (Unlike $plain[$c] $new[$c]) -gt 4)
+    Check "the $c circle's chosen sign is the same in rustyfiles" ((Unlike $new[$c] $theirs[$c]) -le 4)
+  }
+  Front (Settings); PickSign 0 8
+  Front $note; $new = Signs $n 'none-notepad' $note
+  Front $rusty; $theirs = Signs $r 'none-rustyfiles' $rusty
+  Check 'a circle can be left without a sign' ($new.red.Count -eq 0 -and $theirs.red.Count -eq 0)
+
+  # the gap: farther apart and closer together, as far as each goes
+  foreach ($case in @(@('farther apart', $farther, 4, 16), @('as far apart as it goes', $farther, 10, 24), @('as close as it goes', $closer, 14, 2))) {
+    Front (Settings)
+    foreach ($i in 1..$case[2]) { Press $case[1][0] $case[1][1] }
+    Check "$($case[0]): the gap is kept as $($case[3]) px" ((Chosen 'Gap') -eq $case[3])
+    foreach ($where in @(@('another program', $note), @('rustyfiles', $rusty))) {
+      Front $where[1]; $d = Dots $where[1]
+      if (-not ($d.red -and $d.green -and $d.yellow)) { Check "$($case[0]): three circles in $($where[0])" $false; continue }
+      $one = [Math]::Abs($d.red[0] - $d.green[0]); $two = [Math]::Abs($d.green[0] - $d.yellow[0])
+      Write-Host "INFO $($case[0]) in $($where[0]): middles $one and $two px apart, at y=$($d.red[1]),$($d.green[1]),$($d.yellow[1])"
+      Check "$($case[0]) in $($where[0])" ([Math]::Abs($one - 12 - $case[3]) -le 1 -and [Math]::Abs($two - 12 - $case[3]) -le 1)
+      Check "$($case[0]) in $($where[0]): still level" ([Math]::Abs($d.red[1] - $d.green[1]) -le 1 -and [Math]::Abs($d.red[1] - $d.yellow[1]) -le 1)
+      Picture "gap-$($case[3])-$($where[0] -replace ' ', '-')" $where[1]
+    }
+  }
+  # a circle that was moved still does its job, where it now is
+  Front $note; $d = Dots $note; $was = [W]::IsZoomed($note)
+  Click $d.green[0] $d.green[1]
+  Check 'moved closer, the green circle still maximises' ([W]::IsZoomed($note) -ne $was)
+  [void][W]::ShowWindow($note, 9); Start-Sleep 1
+  Front (Settings)
+  Press $reset[0] $reset[1]; Start-Sleep 1
+  Check 'reset puts signs and gap back' ((Chosen 'CloseSign') -eq 0 -and (Chosen 'MaximiseSign') -eq 1 -and (Chosen 'MinimiseSign') -eq 2 -and (Chosen 'Gap') -eq 8)
+  [void][W]::PostMessage((Settings), 0x10, [IntPtr]::Zero, [IntPtr]::Zero); Start-Sleep 1
+} else {
+  Check 'circles in both places to try signs and gap on' $false
 }
 
 $again = OpenAddon

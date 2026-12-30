@@ -27,6 +27,8 @@ rf-core.workspace = true
 rf-i18n.workspace = true
 rf-settings.workspace = true
 rf-ui.workspace = true
+# (the Traffic Lights add-on's look: rustyfiles draws the same circles in its own windows)
+rf-lights = { path = "../rf-lights" }
 # the Open/Save dialog request types (the DLL itself is a separate build output)
 rf-dialog = { path = "../rf-dialog" }
 rf-archive.workspace = true

@@ -1,0 +1,105 @@
+//! What the settings window keeps of the circles: their colours (0x00RRGGBB) and signs, in the order close, size, hide, and the
+//! gap between them. The add-on reads it, and so does rustyfiles, which draws the circles in its own windows.
+//! And whether the settings window itself is dark, as it is until the user says otherwise.
+
+use crate::sign::Sign;
+
+#[cfg(windows)]
+const KEY: &str = r"Software\rustyfiles\TrafficLights";
+#[cfg(windows)]
+const COLOURS: [&str; 3] = ["Close", "Maximise", "Minimise"];
+#[cfg(windows)]
+const SIGNS: [&str; 3] = ["CloseSign", "MaximiseSign", "MinimiseSign"];
+
+/// A circle's width (px at 100 %).
+pub const DIAMETER: u32 = 12;
+/// The gaps between two circles that can be chosen (px at 100 %), and how far one press of the settings window moves it.
+pub const LEAST_GAP: u32 = 2;
+pub const MOST_GAP: u32 = 24;
+pub const GAP_STEP: u32 = 2;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Look {
+    pub colours: [u32; 3],
+    pub signs: [Sign; 3],
+    /// From one circle's edge to the next one's (px at 100 %).
+    pub gap: u32,
+}
+
+pub const DEFAULT: Look = Look { colours: [0x00ff_5f57, 0x0028_c840, 0x00fe_bc2e], signs: [Sign::Cross, Sign::Plus, Sign::Minus], gap: 8 };
+
+impl Look {
+    /// From one circle's middle to the next one's (px at 100 %).
+    pub fn step(&self) -> i32 {
+        (DIAMETER + self.gap) as i32
+    }
+}
+
+/// The look as stored; whatever is not there, or makes no sense, is as it comes.
+pub fn load() -> Look {
+    #[cfg(windows)]
+    {
+        let Ok(key) = windows_registry::CURRENT_USER.open(KEY) else { return DEFAULT };
+        Look {
+            colours: std::array::from_fn(|i| key.get_u32(COLOURS[i]).map_or(DEFAULT.colours[i], |c| c & 0x00ff_ffff)),
+            signs: std::array::from_fn(|i| key.get_u32(SIGNS[i]).ok().and_then(Sign::from_number).unwrap_or(DEFAULT.signs[i])),
+            gap: key.get_u32("Gap").map_or(DEFAULT.gap, |g| g.clamp(LEAST_GAP, MOST_GAP)),
+        }
+    }
+    #[cfg(not(windows))]
+    DEFAULT
+}
+
+#[cfg(windows)]
+pub fn save(look: Look) {
+    let Ok(key) = windows_registry::CURRENT_USER.create(KEY) else { return };
+    for i in 0..3 {
+        let _ = key.set_u32(COLOURS[i], look.colours[i]);
+        let _ = key.set_u32(SIGNS[i], look.signs[i].number());
+    }
+    let _ = key.set_u32("Gap", look.gap);
+}
+
+#[cfg(windows)]
+pub fn dark() -> bool {
+    !windows_registry::CURRENT_USER.open(KEY).and_then(|k| k.get_u32("Dark")).is_ok_and(|v| v == 0)
+}
+
+#[cfg(windows)]
+pub fn set_dark(dark: bool) {
+    if let Ok(key) = windows_registry::CURRENT_USER.create(KEY) {
+        let _ = key.set_u32("Dark", u32::from(dark));
+    }
+}
+
+/// Back to as before the add-on was installed.
+#[cfg(windows)]
+pub fn forget() {
+    let _ = windows_registry::CURRENT_USER.remove_tree(KEY);
+}
+
+/// A circle the window has no use for, on a title bar of this colour.
+pub fn grey(bar: u32) -> u32 {
+    if light(bar) { 0x00cd_cdcd } else { 0x005a_5a5a }
+}
+
+/// The colour of the sign on a circle: a deep shade of the circle's own, or white on one that is nearly black.
+pub fn ink(circle: u32) -> u32 {
+    if light(circle) {
+        let part = |shift: u32| ((circle >> shift & 0xff) * 35 / 100) << shift;
+        part(16) | part(8) | part(0)
+    } else {
+        0x00ff_ffff
+    }
+}
+
+fn light(rgb: u32) -> bool {
+    let [r, g, b] = [16, 8, 0].map(|shift| rgb >> shift & 0xff);
+    r * 299 + g * 587 + b * 114 > 70_000
+}
+
+/// The colour of a circle under the pointer.
+pub fn darker(rgb: u32) -> u32 {
+    let part = |shift: u32| ((rgb >> shift & 0xff) * 78 / 100) << shift;
+    part(16) | part(8) | part(0)
+}

@@ -1,11 +1,13 @@
 //! Window captions. The OS owns the Windows move loop, snap menu and button presses.
 
-use gpui::{AnyElement, App, Div, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels,
+use gpui::{AnyElement, App, Bounds, Div, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels,
     RenderOnce, Role, SharedString, Stateful, StatefulInteractiveElement, Styled, TitlebarOptions,
     Window, WindowButton, WindowButtonLayout, WindowControlArea, WindowControls, WindowDecorations,
-    WindowOptions, div, point, px, rgb, transparent_black};
+    WindowOptions, canvas, div, fill as quad, point, px, rgb, size, transparent_black};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use gpui::MouseButton;
+
+use rf_lights::{look as lights, sign::Sign};
 
 use crate::{Icon, IconName, h_flex, tokens::{BORDER, caption, space, window as colors}};
 
@@ -40,13 +42,8 @@ pub enum Surface {
     Overlay,
 }
 
-/// The colours of the Traffic Lights add-on's dots (0x00RRGGBB).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Dots {
-    pub close: u32,
-    pub maximize: u32,
-    pub minimize: u32,
-}
+/// How the Traffic Lights add-on's dots look: their colours, signs and the gap between them.
+pub use rf_lights::look::Look as Dots;
 
 #[derive(IntoElement)]
 pub struct TitleBar {
@@ -62,40 +59,55 @@ pub struct TitleBar {
 const DOTS: &str = "traffic-lights";
 
 /// A window button as one of the Traffic Lights add-on's dots. Only the dot itself is a button, everything round it moves the
-/// window; the sizes and colours are the ones the add-on draws over other programs' windows.
-fn dot(button: WindowButton, labels: Labels, maximized: bool, colours: Dots) -> Stateful<Div> {
+/// window; the size, colours, signs and gap are the ones the add-on draws over other programs' windows.
+fn dot(button: WindowButton, labels: Labels, maximized: bool, look: Dots) -> Stateful<Div> {
     let (area, _, name) = labels.control(button, maximized);
-    let fill = match button {
-        WindowButton::Close => colours.close,
-        WindowButton::Maximize => colours.maximize,
-        WindowButton::Minimize => colours.minimize,
+    let i = match button {
+        WindowButton::Close => 0,
+        WindowButton::Maximize => 1,
+        WindowButton::Minimize => 2,
     };
+    let (fill, sign) = (look.colours[i], look.signs[i]);
     // (darker under the pointer, as the add-on draws it)
-    let part = |shift: u32| ((fill >> shift & 0xff) * 78 / 100) << shift;
-    let under = part(16) | part(8) | part(0);
-    // (the sign on the circle while the pointer is on the three, as on a Mac: a deep shade of the colour, or white on one that
-    // is nearly black, as the add-on has it)
-    let sign = match button {
-        WindowButton::Close => IconName::X,
-        WindowButton::Maximize => IconName::Plus,
-        WindowButton::Minimize => IconName::Minus,
-    };
-    let [r, g, b] = [16, 8, 0].map(|shift| fill >> shift & 0xff);
-    let shade = |shift: u32| ((fill >> shift & 0xff) * 35 / 100) << shift;
-    let ink = if r * 299 + g * 587 + b * 114 > 70_000 { shade(16) | shade(8) | shade(0) } else { 0x00ff_ffff };
+    let under = lights::darker(fill);
+    let ink = lights::ink(fill);
     let dot = h_flex().id("dot").size(px(12.)).justify_center().rounded_full().bg(rgb(fill))
         .hover(move |s| s.bg(rgb(under)))
         .window_control_area(area)
-        .child(div().invisible().group_hover(DOTS, |s| s.visible()).child(Icon::new(sign).size(px(11.)).text_color(rgb(ink))));
+        // (the sign on the circle while the pointer is on the three, as on a Mac)
+        .child(div().invisible().group_hover(DOTS, |s| s.visible()).child(sign_picture(sign, ink)));
     // (laid over the dot and painted after it: of the areas under the pointer Windows is told the first painted, so the dot stays
     // a button and the rest of its cell is title bar)
     let rest = div().absolute().top_0().left_0().size_full().window_control_area(WindowControlArea::Drag);
+    let step = look.step() as f32;
     let cell = h_flex().id(button.id()).role(Role::Button).aria_label(SharedString::new_static(name))
-        .relative().w(px(20.)).h_full().flex_shrink_0().justify_center()
+        .relative().w(px(step)).h_full().flex_shrink_0().justify_center()
         .child(dot)
         .child(rest);
     // (the close dot's middle stands 18 px in from the window's corner; the row is mirrored as a whole from right to left)
-    if button == WindowButton::Close { cell.w(px(28.)).pr(px(8.)) } else { cell }
+    if button == WindowButton::Close { cell.w(px(18. + step / 2.)).pr(px(18. - step / 2.)) } else { cell }
+}
+
+/// A dot's sign, painted pixel by pixel from the add-on's own description of it (`rf-lights/src/sign.rs`), so that it is the
+/// same here as on other programs' windows.
+fn sign_picture(sign: Sign, ink: u32) -> impl IntoElement {
+    canvas(|_, _, _| {}, move |bounds, _, window, _| {
+        let scale = window.scale_factor();
+        let middle = bounds.center();
+        let (cx, cy) = (f32::from(middle.x) * scale, f32::from(middle.y) * scale);
+        let reach = (6. * scale).ceil() as i32;
+        let (left, top) = (cx.round() as i32 - reach, cy.round() as i32 - reach);
+        for y in top..top + 2 * reach {
+            for x in left..left + 2 * reach {
+                let cover = sign.coverage(x as f32 + 0.5 - cx, y as f32 + 0.5 - cy, scale);
+                if cover > 0. {
+                    let pixel = Bounds::new(point(px(x as f32 / scale), px(y as f32 / scale)), size(px(1. / scale), px(1. / scale)));
+                    window.paint_quad(quad(pixel, Hsla::from(rgb(ink)).opacity(cover)));
+                }
+            }
+        }
+    })
+    .size(px(12.))
 }
 
 const STANDARD: WindowButtonLayout = WindowButtonLayout {

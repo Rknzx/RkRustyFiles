@@ -1,10 +1,11 @@
-//! The add-on's window, which Open shows: a switch for the circles, the colour of each one, and dark or light for the window.
+//! The add-on's window, which Open shows: a switch for the circles, each one's colour and the sign it shows under the pointer,
+//! the gap between them, and dark or light for the window.
 //!
 //! It draws its whole self, top bar and close button too: a window with Windows' own frame gets a thin line around it, which
 //! shows light on black, and Windows 10 has no way to give it another colour.
 //!
 //! It is a program of its own beside the one that draws the circles (`trafficlights.exe --start`). The switch starts and ends that
-//! one; a colour is stored (`colours.rs`) and the running one is told to read it again.
+//! one; what is chosen is stored (`look.rs`) and the running one is told to read it again.
 
 use std::cell::RefCell;
 use std::time::{Duration, Instant};
@@ -18,26 +19,32 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, Tr
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{PCWSTR, w};
 
-use crate::colours;
-use crate::win::{at_sign_in, running, running_version, stop_running, tell_colours, wide};
+use crate::win::{at_sign_in, running, running_version, stop_running, tell_look, wide};
+use rf_lights::look::{self, Look};
+use rf_lights::sign::Sign;
 
 pub const CLASS: PCWSTR = w!("rustyfiles.TrafficLights.Settings");
 
 // Where everything stands, in px at 100 %. `test/ui-test.ps1` clicks at these places.
 const WIDTH: i32 = 420;
-const HEIGHT: i32 = 392;
+const HEIGHT: i32 = 490;
 /// The height of the top bar the window is moved by, and the close button at its right end.
 const BAR: i32 = 32;
 const CLOSE: [i32; 4] = [WIDTH - 46, 0, 46, BAR];
 const PREVIEW: [i32; 4] = [20, 36, 380, 48];
 const SWITCH: [i32; 4] = [354, 104, 46, 26];
-const ROWS_TOP: i32 = 168;
-const ROW_HEIGHT: i32 = 50;
+// One block a circle: its colours on one line, the signs it can show on the line under it.
+const ROWS_TOP: i32 = 150;
+const BLOCK: i32 = 76;
+const COLOUR_LINE: i32 = 22;
+const SIGN_LINE: i32 = 54;
 const SWATCH_LEFT: i32 = 124;
 const SWATCH_STEP: i32 = 31;
 const SWATCH: i32 = 11;
-const RESET: [i32; 4] = [20, 336, 130, 34];
-const DARK_SWITCH: [i32; 4] = [354, 340, 46, 26];
+const CLOSER: [i32; 4] = [266, 390, 34, 30];
+const FARTHER: [i32; 4] = [366, 390, 34, 30];
+const RESET: [i32; 4] = [20, 440, 150, 34];
+const DARK_SWITCH: [i32; 4] = [354, 444, 46, 26];
 /// (Windows has no name for it here)
 const WM_MOUSELEAVE: u32 = 0x02a3;
 
@@ -50,6 +57,9 @@ enum Spot {
     Switch,
     Offered(usize, usize),
     Other(usize),
+    Sign(usize, usize),
+    Closer,
+    Farther,
     Reset,
     Dark,
     Close,
@@ -57,7 +67,7 @@ enum Spot {
 
 struct Ui {
     on: bool,
-    colours: [u32; 3],
+    look: Look,
     dark: bool,
     hover: Option<Spot>,
     /// Colours made in Windows' colour window, kept while this window is open.
@@ -65,7 +75,7 @@ struct Ui {
 }
 
 thread_local! {
-    static UI: RefCell<Ui> = const { RefCell::new(Ui { on: false, colours: colours::DEFAULT, dark: false, hover: None, custom: [COLORREF(0x00ff_ffff); 16] }) };
+    static UI: RefCell<Ui> = const { RefCell::new(Ui { on: false, look: look::DEFAULT, dark: false, hover: None, custom: [COLORREF(0x00ff_ffff); 16] }) };
 }
 
 /// The other order of the same three bytes, as GDI takes a colour.
@@ -73,8 +83,13 @@ fn colorref(rgb: u32) -> COLORREF {
     COLORREF((rgb & 0xff) << 16 | (rgb & 0xff00) | (rgb >> 16 & 0xff))
 }
 
+/// The middle of the `i`th colour, and of the `i`th sign, of a circle's block.
 fn swatch(row: usize, i: usize) -> (i32, i32) {
-    (SWATCH_LEFT + i as i32 * SWATCH_STEP, ROWS_TOP + row as i32 * ROW_HEIGHT + ROW_HEIGHT / 2)
+    (SWATCH_LEFT + i as i32 * SWATCH_STEP, ROWS_TOP + row as i32 * BLOCK + COLOUR_LINE)
+}
+
+fn sign_place(row: usize, i: usize) -> (i32, i32) {
+    (SWATCH_LEFT + i as i32 * SWATCH_STEP, ROWS_TOP + row as i32 * BLOCK + SIGN_LINE)
 }
 
 fn within(r: [i32; 4], x: i32, y: i32) -> bool {
@@ -89,17 +104,28 @@ fn spot_at(x: i32, y: i32) -> Option<Spot> {
     if within(SWITCH, x, y) {
         return Some(Spot::Switch);
     }
+    if within(CLOSER, x, y) {
+        return Some(Spot::Closer);
+    }
+    if within(FARTHER, x, y) {
+        return Some(Spot::Farther);
+    }
     if within(RESET, x, y) {
         return Some(Spot::Reset);
     }
     if within(DARK_SWITCH, x, y) {
         return Some(Spot::Dark);
     }
+    let on = |(cx, cy): (i32, i32)| (x - cx).pow(2) + (y - cy).pow(2) <= (SWATCH + 3).pow(2);
     for row in 0..3 {
         for i in 0..=OFFERED.len() {
-            let (cx, cy) = swatch(row, i);
-            if (x - cx).pow(2) + (y - cy).pow(2) <= (SWATCH + 3).pow(2) {
+            if on(swatch(row, i)) {
                 return Some(if i < OFFERED.len() { Spot::Offered(row, i) } else { Spot::Other(row) });
+            }
+        }
+        for i in 0..Sign::ALL.len() {
+            if on(sign_place(row, i)) {
+                return Some(Spot::Sign(row, i));
             }
         }
     }
@@ -126,13 +152,33 @@ impl Canvas<'_> {
                 let dx = (l + r - px).max(px - (l + w - r)).max(0.0);
                 let dy = (t + r - py).max(py - (t + h - r)).max(0.0);
                 let cover = (r + 0.5 - (dx * dx + dy * dy).sqrt()).clamp(0.0, 1.0);
-                let at = (y * self.width + x) as usize;
-                let under = self.pixels[at];
-                let mix = |shift: u32| {
-                    let (a, b) = ((under >> shift & 0xff) as f32, (rgb >> shift & 0xff) as f32);
-                    ((a + (b - a) * cover).round() as u32) << shift
-                };
-                self.pixels[at] = 0xff00_0000 | mix(16) | mix(8) | mix(0);
+                self.blend(x, y, rgb, cover);
+            }
+        }
+    }
+
+    /// `cover` of one pixel, which lies inside the picture, is given the colour.
+    fn blend(&mut self, x: i32, y: i32, rgb: u32, cover: f32) {
+        let at = (y * self.width + x) as usize;
+        let under = self.pixels[at];
+        let mix = |shift: u32| {
+            let (a, b) = ((under >> shift & 0xff) as f32, (rgb >> shift & 0xff) as f32);
+            ((a + (b - a) * cover).round() as u32) << shift
+        };
+        self.pixels[at] = 0xff00_0000 | mix(16) | mix(8) | mix(0);
+    }
+
+    /// A sign on a circle of `radius` (px at 100 %) about x, y, as large for it as on a window's circle, which is 6.
+    fn sign(&mut self, x: i32, y: i32, radius: i32, sign: Sign, rgb: u32) {
+        let scale = self.scale * radius as f32 / 6.0;
+        let (cx, cy) = (x as f32 * self.scale, y as f32 * self.scale);
+        let reach = (6.0 * scale).ceil();
+        for py in ((cy - reach).floor() as i32).max(0)..((cy + reach).ceil() as i32).min(self.height) {
+            for px in ((cx - reach).floor() as i32).max(0)..((cx + reach).ceil() as i32).min(self.width) {
+                let cover = sign.coverage(px as f32 + 0.5 - cx, py as f32 + 0.5 - cy, scale);
+                if cover > 0.0 {
+                    self.blend(px, py, rgb, cover);
+                }
             }
         }
     }
@@ -180,27 +226,39 @@ const DARK: Theme = Theme { back: 0x000000, panel: 0x1c1c1e, line: 0x2c2c2e, tex
 
 fn draw_shapes(c: &mut Canvas, ui: &Ui, theme: &Theme) {
     let hovered = |spot: Spot| ui.hover == Some(spot);
-    // a title bar in miniature, with the three circles as they will look
+    let look = ui.look;
+    // a title bar in miniature, with the three circles as they will look: their size, gap and signs
     let [l, t, w, h] = PREVIEW;
     c.round(l as f32, t as f32, w as f32, h as f32, 10.0, theme.panel);
-    for (i, colour) in ui.colours.iter().enumerate() {
-        c.circle(l + w - 22 - i as i32 * 24, t + h / 2, 8, *colour);
+    for (i, colour) in look.colours.into_iter().enumerate() {
+        let (x, y) = (l + w - 18 - i as i32 * look.step(), t + h / 2);
+        c.circle(x, y, 6, colour);
+        c.sign(x, y, 6, look.signs[i], look::ink(colour));
     }
     if let Some(edge) = theme.edge {
         c.outline(edge);
     }
     // the close button: the close circle while the circles are on, as on every other window, else Windows' cross
     if ui.on {
-        let colour = if hovered(Spot::Close) { colours::darker(ui.colours[0]) } else { ui.colours[0] };
+        let colour = if hovered(Spot::Close) { look::darker(look.colours[0]) } else { look.colours[0] };
         c.circle(WIDTH - 18, BAR / 2, 6, colour);
+        if hovered(Spot::Close) {
+            c.sign(WIDTH - 18, BAR / 2, 6, look.signs[0], look::ink(look.colours[0]));
+        }
     } else if hovered(Spot::Close) {
         let [l, t, w, h] = CLOSE;
         c.round(l as f32, t as f32, w as f32, h as f32, 0.0, 0xe81123);
     }
     c.switch(SWITCH, ui.on, hovered(Spot::Switch), ui.dark);
     c.switch(DARK_SWITCH, ui.dark, hovered(Spot::Dark), ui.dark);
-    c.round(20.0, 150.0, (WIDTH - 40) as f32, 1.0, 0.0, theme.line);
-    for (row, &current) in ui.colours.iter().enumerate() {
+    let rule = |c: &mut Canvas, y: f32| c.round(20.0, y, (WIDTH - 40) as f32, 1.0, 0.0, theme.line);
+    rule(c, 142.0);
+    // (a ring round the one in use)
+    let ring = |c: &mut Canvas, x: i32, y: i32| {
+        c.circle(x, y, SWATCH + 4, theme.text);
+        c.circle(x, y, SWATCH + 2, theme.back);
+    };
+    for (row, &current) in look.colours.iter().enumerate() {
         let chosen = OFFERED.iter().position(|o| *o == current);
         for i in 0..=OFFERED.len() {
             let (x, y) = swatch(row, i);
@@ -211,8 +269,7 @@ fn draw_shapes(c: &mut Canvas, ui: &Ui, theme: &Theme) {
                 None => (if chosen.is_none() { current } else { theme.panel }, chosen.is_none()),
             };
             if picked {
-                c.circle(x, y, SWATCH + 4, theme.text);
-                c.circle(x, y, SWATCH + 2, theme.back);
+                ring(c, x, y);
             }
             c.circle(x, y, if hovered(spot) { SWATCH + 1 } else { SWATCH }, fill);
             if i == OFFERED.len() && chosen.is_some() {
@@ -220,8 +277,28 @@ fn draw_shapes(c: &mut Canvas, ui: &Ui, theme: &Theme) {
                 c.round(x as f32 - 1.0, y as f32 - 5.0, 2.0, 10.0, 1.0, theme.text);
             }
         }
+        for (i, sign) in Sign::ALL.into_iter().enumerate() {
+            let (x, y) = sign_place(row, i);
+            if look.signs[row] == sign {
+                ring(c, x, y);
+            }
+            c.circle(x, y, if hovered(Spot::Sign(row, i)) { SWATCH + 1 } else { SWATCH }, current);
+            c.sign(x, y, SWATCH, sign, look::ink(current));
+        }
     }
-    c.round(20.0, 326.0, (WIDTH - 40) as f32, 1.0, 0.0, theme.line);
+    rule(c, 380.0);
+    // closer together, and farther apart; faint where there is no further to go
+    for (button, spot, end) in [(CLOSER, Spot::Closer, look::LEAST_GAP), (FARTHER, Spot::Farther, look::MOST_GAP)] {
+        let [l, t, w, h] = button.map(|v| v as f32);
+        c.round(l, t, w, h, 8.0, if hovered(spot) && look.gap != end { theme.line } else { theme.panel });
+        let colour = if look.gap == end { theme.faint } else { theme.text };
+        let (x, y) = (l + w / 2.0, t + h / 2.0);
+        c.round(x - 6.0, y - 1.0, 12.0, 2.0, 1.0, colour);
+        if spot == Spot::Farther {
+            c.round(x - 1.0, y - 6.0, 2.0, 12.0, 1.0, colour);
+        }
+    }
+    rule(c, 430.0);
     let [l, t, w, h] = RESET;
     let fill = if hovered(Spot::Reset) { theme.line } else { theme.panel };
     c.round(l as f32, t as f32, w as f32, h as f32, 8.0, fill);
@@ -256,9 +333,13 @@ fn draw_text(dc: HDC, ui: &Ui, theme: &Theme, scale: f32) {
     write(if ui.on { "On" } else { "Off" }, bold, theme.text, [20, 96, 300, 22], DT_LEFT);
     write(if ui.on { "On every window, and again when you sign in." } else { "Windows shows its ordinary buttons." }, small, theme.faint, [20, 118, 320, 20], DT_LEFT);
     for (row, name) in NAMES.iter().enumerate() {
-        write(name, plain, theme.text, [20, ROWS_TOP + row as i32 * ROW_HEIGHT, 90, ROW_HEIGHT], DT_LEFT);
+        let top = ROWS_TOP + row as i32 * BLOCK;
+        write(name, plain, theme.text, [20, top + COLOUR_LINE - 11, 96, 22], DT_LEFT);
+        write("Sign on hover", small, theme.faint, [20, top + SIGN_LINE - 10, 96, 20], DT_LEFT);
     }
-    write("Reset colours", plain, theme.text, RESET, DT_CENTER);
+    write("Gap between circles", plain, theme.text, [20, CLOSER[1], 230, CLOSER[3]], DT_LEFT);
+    write(&format!("{} px", ui.look.gap), plain, theme.text, [CLOSER[0] + CLOSER[2], CLOSER[1], FARTHER[0] - CLOSER[0] - CLOSER[2], CLOSER[3]], DT_CENTER);
+    write("Reset to defaults", plain, theme.text, RESET, DT_CENTER);
     write("Dark mode", plain, theme.text, [DARK_SWITCH[0] - 112, RESET[1], 100, RESET[3]], DT_RIGHT);
     for f in [large, bold, plain, small, glyphs] {
         // SAFETY: made above, no longer selected into anything that is used
@@ -327,10 +408,10 @@ fn switch(on: bool) {
     }
 }
 
-fn set_colours(h: HWND, colours: [u32; 3]) {
-    UI.with_borrow_mut(|ui| ui.colours = colours);
-    colours::save(colours);
-    tell_colours();
+fn set_look(h: HWND, look: Look) {
+    UI.with_borrow_mut(|ui| ui.look = look);
+    look::save(look);
+    tell_look();
     repaint(h);
 }
 
@@ -346,7 +427,7 @@ fn any_colour(h: HWND, now: u32) -> Option<u32> {
 }
 
 fn clicked(h: HWND, spot: Spot) {
-    let (on, mut colours) = UI.with_borrow(|ui| (ui.on, ui.colours));
+    let (on, mut look) = UI.with_borrow(|ui| (ui.on, ui.look));
     match spot {
         Spot::Switch => {
             switch(!on);
@@ -354,20 +435,28 @@ fn clicked(h: HWND, spot: Spot) {
             repaint(h);
         }
         Spot::Offered(row, i) => {
-            colours[row] = OFFERED[i];
-            set_colours(h, colours);
+            look.colours[row] = OFFERED[i];
+            set_look(h, look);
         }
         Spot::Other(row) => {
-            if let Some(colour) = any_colour(h, colours[row]) {
-                colours[row] = colour;
-                set_colours(h, colours);
+            if let Some(colour) = any_colour(h, look.colours[row]) {
+                look.colours[row] = colour;
+                set_look(h, look);
             }
         }
-        Spot::Reset => set_colours(h, colours::DEFAULT),
+        Spot::Sign(row, i) => {
+            look.signs[row] = Sign::ALL[i];
+            set_look(h, look);
+        }
+        Spot::Closer | Spot::Farther => {
+            look.gap = if spot == Spot::Closer { look.gap.saturating_sub(look::GAP_STEP) } else { look.gap + look::GAP_STEP }.clamp(look::LEAST_GAP, look::MOST_GAP);
+            set_look(h, look);
+        }
+        Spot::Reset => set_look(h, look::DEFAULT),
         Spot::Dark => {
             let dark = !UI.with_borrow(|ui| ui.dark);
             UI.with_borrow_mut(|ui| ui.dark = dark);
-            colours::set_dark(dark);
+            look::set_dark(dark);
             repaint(h);
         }
         Spot::Close => {
@@ -463,10 +552,12 @@ pub fn show() {
             at_sign_in(true);
             start();
         }
-        let dark = colours::dark();
-        UI.with_borrow_mut(|ui| (ui.on, ui.colours, ui.dark) = (running(), colours::load(), dark));
+        let dark = look::dark();
+        UI.with_borrow_mut(|ui| (ui.on, ui.look, ui.dark) = (running(), look::load(), dark));
         let Ok(module) = GetModuleHandleW(None) else { return };
-        let class = WNDCLASSEXW { cbSize: size_of::<WNDCLASSEXW>() as u32, style: CS_DROPSHADOW, lpfnWndProc: Some(window_proc), hInstance: module.into(), lpszClassName: CLASS, ..Default::default() };
+        // (the program's own icon, number 1 in its resources: on the taskbar and Alt+Tab)
+        let icon = LoadIconW(Some(module.into()), PCWSTR(std::ptr::without_provenance(1))).unwrap_or_default();
+        let class = WNDCLASSEXW { cbSize: size_of::<WNDCLASSEXW>() as u32, style: CS_DROPSHADOW, lpfnWndProc: Some(window_proc), hInstance: module.into(), lpszClassName: CLASS, hIcon: icon, hIconSm: icon, ..Default::default() };
         RegisterClassExW(&class);
         // (no frame of Windows' own; it still has a place on the taskbar, and can be minimised and closed from there)
         let style = WS_POPUP | WS_SYSMENU | WS_MINIMIZEBOX;

@@ -6589,6 +6589,7 @@ dependencies = [
  "rf-dialog",
  "rf-elevate",
  "rf-i18n",
+ "rf-lights",
  "rf-linux",
  "rf-nearby",
  "rf-player",
@@ -6749,8 +6750,9 @@ dependencies = [
 
 [[package]]
 name = "rf-lights"
-version = "0.2.5"
+version = "0.3.0"
 dependencies = [
+ "embed-resource",
  "windows",
  "windows-registry",
 ]
@@ -6857,6 +6859,7 @@ dependencies = [
  "data-url",
  "gpui",
  "markdown",
+ "rf-lights",
  "unicode-bidi",
  "unicode-segmentation",
 ]
