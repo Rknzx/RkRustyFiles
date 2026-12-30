@@ -292,6 +292,43 @@ Section 'signs on the circles under the pointer' {
   Stop-Process -Id $n.process.Id -Force; Start-Sleep 1
 }
 
+# a window with Windows' own title bar and nothing under it, as Stremio has: maximised, its title bar is the shortest there is
+Section 'a plain title bar, maximised (as Stremio)' {
+  $w = Open-Form 'stress-plain' 'plain'
+  $h = $w.window
+  foreach ($state in 'restored', 'maximised') {
+    if ($state -eq 'maximised') { [void][W]::ShowWindow($h, 3) }
+    Front $h
+    $d = Dots $h
+    if (-not ($d.red -and $d.green -and $d.yellow)) { Check "$state, it has its circles" $false; continue }
+    $f = Frame $h; $outer = Rect $h
+    $b = New-Object W+R; [void][W]::DwmGetWindowAttribute($h, 5, [ref]$b, 16)
+    $client = New-Object W+P; [void][W]::ClientToScreen($h, [ref]$client)
+    $left = $outer.L + $b.L
+    $cover = Cover $h
+    $r = Rect $cover
+    Write-Host "INFO $state title bar $($f.T) to $($client.Y), Windows draws its buttons from x=$left to y=$($outer.T + $b.B); cover $($r.L),$($r.T),$($r.Rt),$($r.B); circles at y=$($d.red[1]),$($d.green[1]),$($d.yellow[1])"
+    Check "$state, the cover reaches over all of Windows' buttons" ($r.L -le $left + 1)
+    Check "$state, and not past the title bar into the window" ($r.B -le $client.Y)
+    Check "$state, the circles stand in the middle of the title bar" ([Math]::Abs($d.red[1] - ($f.T + $client.Y) / 2) -le 1.5)
+    # every place where a button of Windows' would be drawn is plain title bar, but for the circles
+    [void][W]::SetCursorPos(500, 600); Start-Sleep -Milliseconds 700
+    $img = Grab; $bar = $img.GetPixel($left - 8, [int](($f.T + $client.Y) / 2)); $seen = @()
+    for ($y = $f.T + 2; $y -lt $client.Y - 1; $y++) {
+      for ($x = $left; $x -lt $f.Rt - 2; $x++) {
+        if (@($d.red, $d.green, $d.yellow | Where-Object { [Math]::Abs($x - $_[0]) -le 8 -and [Math]::Abs($y - $_[1]) -le 8 }).Count) { continue }
+        $p = $img.GetPixel($x, $y)
+        if ([Math]::Abs($p.R - $bar.R) + [Math]::Abs($p.G - $bar.G) + [Math]::Abs($p.B - $bar.B) -gt 30) { $seen += "$($f.Rt - $x),$($y - $f.T)" }
+      }
+    }
+    $img.Dispose()
+    Write-Host "INFO $state, marks left of Windows' own buttons: $($seen.Count) $(($seen | Select-Object -First 8) -join ' ')"
+    Check "$state, none of Windows' buttons shows beside the circles" ($seen.Count -eq 0)
+    Picture "plain-$state" $h
+  }
+  Close $w
+}
+
 Section 'a window that cannot be maximised' {
   $w = Open-Form 'stress-nomax' 'nomax'
   $d = Dots $w.window
