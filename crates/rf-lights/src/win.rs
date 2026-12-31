@@ -509,11 +509,15 @@ unsafe extern "system" fn dragging(_: HWND, _: u32, _: usize, _: u32) {
                 // (let go of before any move had begun, and sooner than the window is taken over above: a quick flick of a
                 // window that takes no notice of being asked. It goes where the pointer took it all the same)
                 let mut now = RECT::default();
-                if !drag.started && GetWindowRect(target, &mut now).is_ok() && now == drag.was && released != drag.at {
+                // (only one that answers now: a busy one may yet take up what it was asked, and is left to)
+                let ignored = !drag.started && released != drag.at && GetWindowRect(target, &mut now).is_ok() && now == drag.was && SendMessageTimeoutW(target, WM_NULL, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG, 5, None).0 != 0;
+                // (parted first: of a window that shares our input, Windows waits for the move instead of posting it)
+                end_drag();
+                if ignored {
                     carry(target, released, grip_of(target, drag.at));
                     drop_at(target, released);
                 }
-                return end_drag();
+                return;
             }
         }
     }
