@@ -42,9 +42,11 @@ Try-Program 'notepad' 'notepad' 'right'
 Stop-Process -Name notepad -Force -ErrorAction SilentlyContinue
 
 $chrome = "$env:ProgramFiles/Google/Chrome/Application/chrome.exe"
+# (a program's first start on a fresh machine can take far longer than any later one: its window is waited for, not guessed at)
+function Started($process) { for ($i = 0; $i -lt 60 -and (MainWindow $process) -eq [IntPtr]::Zero; $i++) { Start-Sleep 1 }; Start-Sleep 8 }
 foreach ($case in @(@('chrome-english', 'en-US', 'right'), @('chrome-hebrew', 'he', 'left'))) {
   Start-Process $chrome -ArgumentList "--lang=$($case[1])", '--no-first-run', '--no-default-browser-check', "--user-data-dir=$env:TEMP/$($case[0])", '--window-position=60,0', '--window-size=900,600', 'about:blank'
-  Start-Sleep 12
+  Started 'chrome'
   Try-Program $case[0] 'chrome' $case[2]
   Stop-Process -Name chrome -Force -ErrorAction SilentlyContinue; Start-Sleep 3
 }
@@ -74,7 +76,7 @@ document.body.onclick = e => (e.clientX < innerWidth / 2 ? v.requestPictureInPic
 '@
 foreach ($lang in 'he', 'en-US') {
   Start-Process $chrome -ArgumentList "--lang=$lang", '--no-first-run', '--no-default-browser-check', '--autoplay-policy=no-user-gesture-required', "--user-data-dir=$work/$lang", '--window-position=60,40', '--window-size=900,600', "file:///$($work -replace '\\', '/')/pip.html"
-  Start-Sleep 12
+  Started 'chrome'
   $main = MainWindow 'chrome'
   foreach ($kind in @(@('video', 0.25), @('page', 0.75))) {
     Front $main
