@@ -1,9 +1,11 @@
 # Switching to a window that lay behind another: when does Windows raise it, when does it say so, when is its cover over it?
 param([string]$Addon)
 . "$PSScriptRoot/common.ps1"
-Add-Type -ReferencedAssemblies System.Windows.Forms @'
-using System; using System.Collections.Generic; using System.Diagnostics; using System.Runtime.InteropServices; using System.Threading; using System.Windows.Forms;
+Add-Type @'
+using System; using System.Collections.Generic; using System.Diagnostics; using System.Runtime.InteropServices; using System.Threading;
 public static class Trace {
+  [StructLayout(LayoutKind.Sequential)] struct Msg { public IntPtr h; public uint m; public IntPtr w, l; public uint time; public int x, y; }
+  [DllImport("user32.dll")] static extern int GetMessage(out Msg m, IntPtr h, uint lo, uint hi);
   delegate void Proc(IntPtr hook, uint ev, IntPtr h, int obj, int child, uint thread, uint time);
   [DllImport("user32.dll")] static extern IntPtr SetWinEventHook(uint lo, uint hi, IntPtr mod, Proc p, uint pid, uint tid, uint flags);
   [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr h, uint cmd);
@@ -18,9 +20,9 @@ public static class Trace {
   public static void Listen() {
     var t = new Thread(() => {
       keep = (hook, ev, h, obj, child, thread, time) => { var n = Name(h); if (n != null && child == 0 && (ev < 0x800B || ev > 0x800B)) Say("event 0x" + ev.ToString("X4") + " object " + obj + " " + n + " (made " + (int)(GetTickCount() - time) + " ms before)"); else if (ev == 3) Say("event FOREGROUND other " + h); };
-      SetWinEventHook(1, 0x8FFF, IntPtr.Zero, keep, 0, 0, 0); Application.Run();
+      SetWinEventHook(1, 0x8FFF, IntPtr.Zero, keep, 0, 0, 0); Msg m; while (GetMessage(out m, IntPtr.Zero, 0, 0) > 0) { }
     });
-    t.IsBackground = true; t.SetApartmentState(ApartmentState.STA); t.Start(); Thread.Sleep(300);
+    t.IsBackground = true; t.Start(); Thread.Sleep(300);
   }
   public static void Start(IntPtr a, IntPtr b, IntPtr cover) {
     A = a; B = b; Cover = cover; lock (log) log.Clear(); stop = false; on = true;
