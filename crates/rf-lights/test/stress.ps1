@@ -119,6 +119,8 @@ if ($kind -eq 'dialog') { $f.FormBorderStyle = 'FixedDialog'; $f.MaximizeBox = $
 if ($kind -eq 'nomax') { $f.MaximizeBox = $false }
 if ($kind -eq 'borderless') { $f.FormBorderStyle = 'None'; $f.WindowState = 'Maximized' }
 if ($kind -eq 'hung') { $f.Add_Shown({ Start-Sleep 90 }) }
+if ($kind -eq 'help') { $f.FormBorderStyle = 'FixedDialog'; $f.MaximizeBox = $false; $f.MinimizeBox = $false; $f.HelpButton = $true }
+if ($kind -eq 'tool') { $f.FormBorderStyle = 'SizableToolWindow'; $f.Size = New-Object System.Drawing.Size 420, 300 }
 if ($kind -eq 'narrow') { $f.Size = New-Object System.Drawing.Size 230, 200 }
 if ($kind -eq 'long') { $f.Size = New-Object System.Drawing.Size 520, 360; $f.Text = $title + ' WWWWWWWW a title so long that it runs all the way to the buttons of the window WWWWWWWW and then some more of it' }
 if ($kind -eq 'box') { $f.Dispose(); [void][System.Windows.Forms.MessageBox]::Show('A message box', $title); return }
@@ -396,6 +398,39 @@ Section 'a dialog with a close button only' {
 }
 
 # the buttons of a narrow window reach past its middle
+# (Windows' "?" stands beside the close button of many a properties dialog: the circles must not take its place)
+Section 'a dialog with a help button' {
+  $w = Open-Form 'stress-help' 'help'
+  $h = $w.window; Front $h
+  $f = Frame $h; $y = $f.T + 15
+  $helpAt = @(for ($x = $f.L; $x -lt $f.Rt; $x += 3) { if ([int][W]::SendMessage($h, 0x84, [IntPtr]::Zero, [IntPtr](($y -shl 16) -bor ($x -band 0xffff))) -eq 21) { $x } })
+  Write-Host "INFO its help button spans $($helpAt | Select-Object -First 1) to $($helpAt | Select-Object -Last 1), the window ends at $($f.Rt)"
+  Check '(control) the window has a help button' ($helpAt.Count -gt 3)
+  Picture 'stress-help' $h
+  if ($helpAt.Count) { Check 'nothing lies over the help button' ((At ([int](($helpAt[0] + $helpAt[-1]) / 2)) $y) -eq $h) }
+  $d = Dots $h
+  Check 'it has its red circle' ([bool]$d.red)
+  Check 'no line or box beside the circle' ((Seam 'stress-help' $h) -eq 0)
+  if ($d.red) { Click $d.red[0] $d.red[1]; Start-Sleep 1; Check 'red closes it' (-not [W]::IsWindow($h) -or -not [W]::IsWindowVisible($h)) }
+  Close $w
+}
+
+# (a small floating tool window, as palettes and find boxes are: a circle that works, or its own button left alone)
+Section 'a tool window' {
+  $w = Open-Form 'stress-tool' 'tool'
+  $h = $w.window; Front $h
+  Picture 'stress-tool' $h
+  $d = Dots $h
+  $covered = (Cover $h) -ne [IntPtr]::Zero
+  Write-Host "INFO tool window: covered $covered, red circle at $($d.red -join ',')"
+  if ($covered) {
+    Check 'a covered tool window shows its red circle' ([bool]$d.red)
+    Check 'no line or box beside it' ((Seam 'stress-tool' $h) -eq 0)
+    if ($d.red) { Click $d.red[0] $d.red[1]; Start-Sleep 1; Check 'red closes it' (-not [W]::IsWindow($h) -or -not [W]::IsWindowVisible($h)) }
+  }
+  Close $w
+}
+
 Section 'a narrow window' {
   $w = Open-Form 'stress-narrow' 'narrow'
   $d = Dots $w.window; $f = Frame $w.window
