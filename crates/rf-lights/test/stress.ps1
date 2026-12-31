@@ -778,8 +778,11 @@ Section 'a bigger scale (150 %)' {
   Check 'its own window opens with little room' ($s -ne [IntPtr]::Zero)
   if ($s -ne [IntPtr]::Zero) {
     $r = Rect $s
-    Write-Host "INFO its window stands at $($r.L),$($r.T),$($r.Rt),$($r.B) with room down to 708"
-    Check 'and is all on the screen' ($r.T -ge 0 -and $r.B -le 708)
+    # (the room Windows says its screen has: the newest Windows keeps its own and takes no other from a script)
+    $mon = New-Object W+Mon; $mon.size = [System.Runtime.InteropServices.Marshal]::SizeOf($mon)
+    [void][W]::GetMonitorInfo([W]::MonitorFromWindow($s, 2), [ref]$mon)
+    Write-Host "INFO its window stands at $($r.L),$($r.T),$($r.Rt),$($r.B) with room down to $($mon.work.B) (708 asked for)"
+    Check 'and is all on the screen' ($r.T -ge 0 -and $r.B -le $mon.work.B)
     $img = Grab; $m = New-Object System.IO.MemoryStream
     $img.Clone((New-Object System.Drawing.Rectangle $r.L, $r.T, ($r.Rt - $r.L), ($r.B - $r.T)), $img.PixelFormat).Save($m, [System.Drawing.Imaging.ImageFormat]::Png)
     Write-Host "PICTURE settings-small $([Convert]::ToBase64String($m.ToArray()))"
