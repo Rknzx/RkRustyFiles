@@ -40,9 +40,6 @@ const READ_AGAIN: Duration = Duration::from_millis(1000);
 /// other. Every title bar after another window came to the front, one was let go of or Windows changed its theme; only the one in
 /// front after a click or a new title, which a program may repeat for as long as it runs.
 const FRESH_FOR: Duration = Duration::from_millis(600);
-/// How long a window just brought to the front has its cover above all, wherever the pointer is: Windows raises it a moment
-/// after it says so, and what is listed above it until then is on its way down.
-const CAME_FOR: Duration = Duration::from_millis(200);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
@@ -150,11 +147,6 @@ thread_local! {
     static STRIPPED: Cell<isize> = const { Cell::new(0) };
     static FRESH_UNTIL: Cell<Option<Instant>> = const { Cell::new(None) };
     static FRONT_FRESH_UNTIL: Cell<Option<Instant>> = const { Cell::new(None) };
-    /// The window that came to the front, and until when it counts as just come.
-    static CAME: Cell<Option<(isize, Instant)>> = const { Cell::new(None) };
-    /// Each window's cover and where it belongs. Apart from `ALL`, so that a window coming forward has its cover put over it at
-    /// once, also while a look is under way and waits for a window that is slow to answer.
-    static PLACES: RefCell<HashMap<isize, (isize, RECT)>> = RefCell::new(HashMap::new());
     static LOOK: Cell<Look> = const { Cell::new(look::DEFAULT) };
     /// The file this program runs from, links followed, as it was at the start; and the newer version last started from here.
     static OWN: RefCell<PathBuf> = const { RefCell::new(PathBuf::new()) };
@@ -612,9 +604,6 @@ unsafe extern "system" fn on_event(_: HWINEVENTHOOK, event: u32, h: HWND, object
             look();
         }
         EVENT_SYSTEM_FOREGROUND | EVENT_SYSTEM_MINIMIZEEND => {
-            CAME.set(Some((h.0 as isize, Instant::now() + CAME_FOR)));
-            let windows = all_windows();
-            settle(&windows, &Raisers::now(&windows));
             freshen();
             look();
         }
@@ -1105,169 +1094,22 @@ fn new_overlay() -> Option<HWND> {
     }
 }
 
-fn topmost(h: HWND) -> bool {
-    // SAFETY: a plain read
-    unsafe { GetWindowLongW(h, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0 }
-}
-
-/// Whether a window is there at `place` for the eye: shown, not one of our covers, and neither click-through nor all but
-/// invisible (the Dock's corners of the screen are).
-fn lies_over(h: HWND, place: RECT) -> bool {
-    let meets = |r: RECT| r.left < place.right && place.left < r.right && r.top < place.bottom && place.top < r.bottom;
-    let mut window = RECT::default();
-    // SAFETY: plain reads into values of the sizes told
-    unsafe {
-        if !IsWindowVisible(h).as_bool() || IsIconic(h).as_bool() || GetWindowRect(h, &mut window).is_err() || !meets(window) {
-            return false;
-        }
-        let mut name = [0u16; 32];
-        let n = GetClassNameW(h, &mut name).max(0) as usize;
-        let ex = GetWindowLongW(h, GWL_EXSTYLE) as u32;
-        if LIGHTS.as_wide() == &name[..n] || ex & WS_EX_TRANSPARENT.0 != 0 {
-            return false;
-        }
-        let (mut alpha, mut flags) = (0u8, LAYERED_WINDOW_ATTRIBUTES_FLAGS(0));
-        if ex & WS_EX_LAYERED.0 != 0 && GetLayeredWindowAttributes(h, None, Some(&mut alpha), Some(&mut flags)).is_ok() && flags.0 & LWA_ALPHA.0 != 0 && alpha < 8 {
-            return false;
-        }
-        let mut cloaked = 0u32;
-        let _ = DwmGetWindowAttribute(h, DWMWA_CLOAKED, (&raw mut cloaked).cast(), size_of::<u32>() as u32);
-        cloaked == 0 && frame_of(h).is_none_or(meets)
-    }
-}
-
-/// Whether `w` belongs to `h`, and so stands above it.
-fn owned_by(w: HWND, h: HWND) -> bool {
-    // SAFETY: plain reads
-    w != h && unsafe { GetAncestor(w, GA_ROOTOWNER) == h || GetWindow(w, GW_OWNER).is_ok_and(|owner| owner == h) }
-}
-
-/// Whether something lies over the place of a window's cover (`windows`: all of them, the uppermost first). `came`: the window
-/// has just come to the front, and ordinary windows may still be listed above it: only what stays above a window brought forward
-/// counts then, the topmost ones and its own.
-fn covered(windows: &[HWND], h: HWND, place: RECT, came: bool) -> bool {
-    windows.iter().take_while(|&&w| w != h).any(|&w| (!came || topmost(w) || owned_by(w, h)) && lies_over(w, place))
-}
-
-fn same_program(a: HWND, b: HWND) -> bool {
-    let of = |h: HWND| {
-        let mut process = 0u32;
-        // SAFETY: a plain read into a number
-        unsafe { GetWindowThreadProcessId(h, Some(&mut process)) };
-        process
-    };
-    of(a) == of(b)
-}
-
-/// What says which covers are lifted above every ordinary window.
-struct Raisers<'a> {
-    /// All windows, the uppermost first.
-    windows: &'a [HWND],
-    /// The window the pointer is on, our covers looked through.
-    under: Option<HWND>,
-}
-
-impl<'a> Raisers<'a> {
-    /// (found in the list of windows: asking what is at a point costs the window there a message, and waits while it is busy)
-    fn now(windows: &'a [HWND]) -> Self {
-        let mut at = POINT::default();
-        // SAFETY: a plain read
-        let _ = unsafe { GetCursorPos(&mut at) };
-        let point = RECT { left: at.x, top: at.y, right: at.x + 1, bottom: at.y + 1 };
-        Self { windows, under: windows.iter().copied().find(|&w| lies_over(w, point)) }
-    }
-
-    /// Whether the cover of `h`, standing at `place`, is lifted: a click may raise `h` over it at any moment, and nothing lies
-    /// over the place. A program that raises itself at a click (Chrome does at each) came over its cover until the next look,
-    /// and its own buttons showed for that moment.
-    fn lifts(&self, h: HWND, place: RECT) -> bool {
-        // (read afresh for each cover: a window may have come forward since the look began)
-        let (front, came) = front_now();
-        let came = came && h == front;
-        // (a window in front that reaches the place would be shown under this cover: the front one, or one about to be. Not so
-        // for a window the front one owns, which stands above it)
-        if h != front && !owned_by(h, front) && may_have_buttons(front) && lies_over(front, place) {
-            return false;
-        }
-        // (a click lands on the pointer's window: this one, one it owns, or a menu or a tip of its program beside its buttons)
-        let near = self.under.is_some_and(|u| u == h || owned_by(u, h) || h == front && same_program(u, h) && !lies_over(u, place));
-        (came || near) && !covered(self.windows, h, place, came)
-    }
-}
-
-/// The window in front, and whether it came there a moment ago. Then it is the one told of, which Windows may not yet name as in
-/// front when asked.
-fn front_now() -> (HWND, bool) {
-    match CAME.get().filter(|&(_, until)| Instant::now() < until) {
-        Some((h, _)) => (HWND(h as *mut _), true),
-        // SAFETY: a plain read
-        None => (unsafe { GetForegroundWindow() }, false),
-    }
-}
-
-/// Puts the lifted covers, and that of the window in front, at the level each belongs at. Asks no window anything and needs
-/// nothing a look holds, so that a switch from one window to another is followed at once.
-fn settle(windows: &[HWND], raisers: &Raisers) {
-    let front = front_now().0;
-    let Ok(mut places) = PLACES.with(|places| places.try_borrow().map(|p| p.iter().map(|(&h, &(o, place))| (HWND(h as *mut _), HWND(o as *mut _), place)).collect::<Vec<_>>())) else { return };
-    // (the front one's last, so that its cover ends up uppermost)
-    places.sort_by_key(|&(h, ..)| h == front);
-    for (h, overlay, place) in places {
-        if (h == front || topmost(overlay)) && windows.contains(&h) && may_have_buttons(h) {
-            stack(overlay, h, raisers.lifts(h, place));
-        }
-    }
-}
-
-fn all_windows() -> Vec<HWND> {
-    let mut windows: Vec<HWND> = Vec::new();
-    // SAFETY: the vector outlives the enumeration, which calls back on this thread
-    let _ = unsafe { EnumWindows(Some(collect), LPARAM((&raw mut windows) as isize)) };
-    windows
-}
-
-fn forget_place(h: HWND) {
-    PLACES.with(|places| {
-        if let Ok(mut places) = places.try_borrow_mut() {
-            places.remove(&(h.0 as isize));
-        }
-    });
-}
-
-/// Keeps the overlay over its window: right above it, so that what covers the window covers the circles too, or `lifted` above
-/// every ordinary window. A window that is always on top keeps its cover right above it in any case.
-fn stack(overlay: HWND, target: HWND, lifted: bool) {
+/// Keeps the overlay right above its window, so that what covers the window covers the circles too.
+fn stack(overlay: HWND, target: HWND) {
     // SAFETY: plain window calls on live handles
     unsafe {
-        let shown = IsWindowVisible(overlay).as_bool();
-        let place = |after: Option<HWND>| {
-            let order = if after.is_some() { SET_WINDOW_POS_FLAGS(0) } else { SWP_NOZORDER };
-            let _ = SetWindowPos(overlay, after, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW | order);
-        };
-        let (was, high) = (topmost(overlay), topmost(target));
-        if lifted && !high {
-            if !was {
-                place(Some(HWND_TOPMOST));
-            } else if !shown {
-                place(None);
-            }
-            return;
-        }
         let above = GetWindow(target, GW_HWNDPREV).ok().filter(|h| !h.0.is_null());
-        if above == Some(overlay) && was == high {
-            // (already in place; a new or hidden one there still has to be shown)
-            if !shown {
-                place(None);
+        if above == Some(overlay) {
+            // (already in place; a new or hidden one there, over the window in front, still has to be shown, and a window cannot be
+            // put after itself)
+            if !IsWindowVisible(overlay).as_bool() {
+                let _ = SetWindowPos(overlay, None, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
             }
             return;
         }
-        place(Some(match above.filter(|&a| a != overlay && topmost(a) == high) {
-            Some(a) => a,
-            // (the uppermost of its own kind: HWND_NOTOPMOST brings a lifted cover down to there)
-            None if high => HWND_TOPMOST,
-            None if was => HWND_NOTOPMOST,
-            None => HWND_TOP,
-        }));
+        let topmost = GetWindowLongW(target, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0;
+        let after = above.unwrap_or(if topmost { HWND_TOPMOST } else { HWND_TOP });
+        let _ = SetWindowPos(overlay, Some(after), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
     }
 }
 
@@ -1362,7 +1204,6 @@ fn follow(h: HWND) {
 }
 
 fn hide(h: HWND) {
-    forget_place(h);
     ALL.with(|all| {
         let Ok(mut all) = all.try_borrow_mut() else { return };
         if let Some(l) = all.get_mut(&(h.0 as isize)) {
@@ -1395,11 +1236,9 @@ fn look() {
     if STRIPPED.get() != 0 {
         end_move();
     }
-    let windows = all_windows();
-    // (first of all: the covers that are lifted come down where the cause is gone, and the window in front has its own put over
-    // it, which a click may just have raised)
-    let raisers = Raisers::now(&windows);
-    settle(&windows, &raisers);
+    let mut windows: Vec<HWND> = Vec::new();
+    // SAFETY: the vector outlives the enumeration, which calls back on this thread
+    let _ = unsafe { EnumWindows(Some(collect), LPARAM((&raw mut windows) as isize)) };
     let mut pointer = POINT::default();
     // SAFETY: plain reads
     let (_, front) = unsafe { (GetCursorPos(&mut pointer), GetForegroundWindow()) };
@@ -1419,7 +1258,7 @@ fn look() {
         all.values_mut().for_each(|l| l.seen = false);
         // (asking a window costs a few dozen messages: a few windows a look, the rest in the next ones)
         let mut may_ask = 3;
-        for &h in &windows {
+        for h in windows {
             // SAFETY: a read of the window's class; our own windows are left out
             let ours = unsafe {
                 let mut name = [0u16; 64];
@@ -1496,15 +1335,9 @@ fn look() {
                 // SAFETY: our own window
                 let _ = unsafe { ShowWindow(l.overlay, SW_HIDE) };
                 l.drawn = None;
-                forget_place(h);
                 continue;
             };
-            PLACES.with(|places| {
-                if let Ok(mut places) = places.try_borrow_mut() {
-                    places.insert(key, (l.overlay.0 as isize, area));
-                }
-            });
-            stack(l.overlay, h, raisers.lifts(h, area));
+            stack(l.overlay, h);
             // (not while the pointer is on what stands right beside the cover: that lights up, and the cover would copy it)
             let beside = 48 * dpi / 96;
             let pointed = pointer.y >= area.top && pointer.y < area.bottom && (pointer.x >= area.right && pointer.x < area.right + beside || pointer.x < area.left && pointer.x >= area.left - beside);
@@ -1523,9 +1356,8 @@ fn look() {
             }
             paint(l, area, frame, dpi);
         }
-        all.retain(|&key, l| {
+        all.retain(|_, l| {
             if !l.seen {
-                forget_place(HWND(key as *mut _));
                 // SAFETY: our own window, on the thread that made it
                 let _ = unsafe { DestroyWindow(l.overlay) };
             }
