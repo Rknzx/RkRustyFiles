@@ -160,6 +160,11 @@ function Pull($h, $x, $y) {
   $gui = New-Object W+Gui; $gui.size = [System.Runtime.InteropServices.Marshal]::SizeOf($gui); $id = 0
   [void][W]::GetGUIThreadInfo([W]::GetWindowThreadProcessId($h, [ref]$id), [ref]$gui)
   [W]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 600
+  # (a slow program, Explorer on Server 2022 now and then, may still be working through the move: put back under it, the
+  # window would be moved again by what is left of it)
+  $later = New-Object W+Gui; $later.size = $gui.size; $thread = [W]::GetWindowThreadProcessId($h, [ref]$id)
+  for ($i = 0; $i -lt 50 -and [W]::GetGUIThreadInfo($thread, [ref]$later) -and ($later.flags -band 2); $i++) { Start-Sleep -Milliseconds 100 }
+  if ($i) { Write-Host "INFO still moving 600 ms after the pull was let go of, and for $($i * 100) ms more" }
   $now = Rect $h
   $moved = [Math]::Abs($now.L - $was.L) -gt 30 -or [Math]::Abs($now.T - $was.T) -gt 30
   if (-not $moved) { $o = Cover $h; $c = Rect $o; Write-Host "INFO a pull at $x,$y did not move the window: in a move when let go: $(($gui.flags -band 2) -ne 0), in front: $([W]::GetForegroundWindow() -eq $h), pressed on $pressed, window $($was.L),$($was.T),$($was.Rt),$($was.B), cover $($c.L),$($c.T),$($c.Rt),$($c.B)" }
@@ -399,11 +404,11 @@ function Try-Program($name, $process, $side, $h = [IntPtr]::Zero) {
     Front $h
     Unstick "$name by the cover" $h $fromEdge $left
     Front $h
-    foreach ($spot in @(
-        @('between two circles', [int](($d.red[0] + $d.green[0]) / 2), $d.red[1]),
-        @('just under a circle', $d.green[0], ($d.green[1] + 11)))) {
+    foreach ($spot in 'between two circles', 'just under a circle') {
+      # (where the circles are now: aimed from an earlier look, a window that had moved since was missed altogether)
       $d = Dots $h
-      Check "$name is dragged $($spot[0])" (Pull $h $spot[1] $spot[2])
+      $at = if ($spot -eq 'between two circles') { @([int](($d.red[0] + $d.green[0]) / 2), $d.red[1]) } else { @($d.green[0], ($d.green[1] + 11)) }
+      Check "$name is dragged $spot" (Pull $h $at[0] $at[1])
       Front $h
     }
     $d = Dots $h
