@@ -809,6 +809,14 @@ fn floating(h: HWND, frame: RECT) -> bool {
     ex & WS_EX_TOPMOST.0 != 0 && style & (WS_MINIMIZEBOX.0 | WS_MAXIMIZEBOX.0) == 0 && !standard_title_bar(h, frame)
 }
 
+/// Whether the window has a "?" beside its close button, as many a properties dialog has. Windows' word of where the
+/// buttons are takes in both, so only the window itself tells which part is close.
+fn helps(h: HWND) -> bool {
+    // SAFETY: plain reads
+    let (style, ex) = unsafe { (GetWindowLongW(h, GWL_STYLE) as u32, GetWindowLongW(h, GWL_EXSTYLE) as u32) };
+    ex & WS_EX_CONTEXTHELP.0 != 0 && style & (WS_MINIMIZEBOX.0 | WS_MAXIMIZEBOX.0) == 0
+}
+
 /// File Explorer's own window. Windows 10 draws its buttons over the program's area, and they can be switched off as a plain
 /// title bar's can; it then answers for them, which Windows 11's Explorer, drawing its own, does not.
 fn explorer(h: HWND) -> bool {
@@ -1281,14 +1289,15 @@ fn look() {
                     Some((Vec::new(), false))
                 } else {
                     // (where Windows draws the title bar, its word comes first: the window's own answers there are narrower than
-                    // the buttons drawn, and the outermost one stayed in sight)
-                    let mut buttons = if standard_title_bar(h, frame) { windows_buttons(h, frame) } else { Vec::new() };
+                    // the buttons drawn, and the outermost one stayed in sight. Not beside a "?": see `helps`)
+                    let (standard, help) = (standard_title_bar(h, frame), helps(h));
+                    let mut buttons = if standard && !help { windows_buttons(h, frame) } else { Vec::new() };
                     let mut native = !buttons.is_empty();
                     let mut answered = true;
                     if buttons.is_empty() {
                         match ask_buttons(h, frame) {
                             Some(found) => {
-                                native = explorer(h) && !found.is_empty();
+                                native = (standard && help || explorer(h)) && !found.is_empty();
                                 buttons = found;
                             }
                             None => answered = false,
@@ -1297,7 +1306,7 @@ fn look() {
                     // (Windows' own word for a window that tells nothing. Not in place of what a window told before and is too
                     // busy to tell again: the two differ by some px, so the cover jumped, and buttons that could be switched off
                     // for a move were taken for ones that could not)
-                    if buttons.is_empty() && (answered || all.get(&key).is_none_or(|l| l.buttons.is_empty())) {
+                    if buttons.is_empty() && !help && (answered || all.get(&key).is_none_or(|l| l.buttons.is_empty())) {
                         buttons = windows_buttons(h, frame);
                     }
                     (answered || !buttons.is_empty()).then_some((buttons, native))
