@@ -93,9 +93,17 @@ pub fn forget() {
     let _ = windows_registry::CURRENT_USER.remove_tree(KEY);
 }
 
-/// The colour most of a row's samples have, the first of them where several are as common: a title's letters are many colours,
-/// and the bar behind them is one.
-pub fn agreed(samples: &[u32]) -> u32 {
+/// The title bar's colour row by row, from `wide` samples of each row beside the cover. A row that shows the bar's own colour
+/// anywhere is that colour: a title's letters leave some of it between them, and identical dots, smoothed to identical
+/// colours, could outnumber it. A row that shows none of it (a line along the window's top, or under the bar) is what most of
+/// its samples are.
+pub fn bar_rows(samples: &[u32], wide: usize) -> Vec<u32> {
+    let bar = commonest(samples);
+    samples.chunks(wide.max(1)).map(|row| if row.contains(&bar) { bar } else { commonest(row) }).collect()
+}
+
+/// The colour most of the samples have, the first of them where several are as common.
+fn commonest(samples: &[u32]) -> u32 {
     let mut best = (0, samples.first().copied().unwrap_or(0));
     for &colour in samples {
         let as_it = samples.iter().filter(|&&other| other == colour).count();
@@ -130,4 +138,24 @@ fn light(rgb: u32) -> bool {
 pub fn darker(rgb: u32) -> u32 {
     let part = |shift: u32| ((rgb >> shift & 0xff) * 78 / 100) << shift;
     part(16) | part(8) | part(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::bar_rows;
+
+    #[test]
+    fn a_titles_letters_are_left_out_and_a_line_runs_on() {
+        const BAR: u32 = 0xffffff;
+        const LINE: u32 = 0x3070d0;
+        const DOT: u32 = 0xffffaf;
+        #[rustfmt::skip]
+        let samples = [
+            LINE, LINE, LINE, LINE,
+            BAR,  BAR,  BAR,  BAR,
+            DOT,  DOT,  BAR,  DOT,
+            BAR,  BAR,  BAR,  BAR,
+        ];
+        assert_eq!(bar_rows(&samples, 4), [LINE, BAR, BAR, BAR]);
+    }
 }

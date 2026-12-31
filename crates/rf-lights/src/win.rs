@@ -882,8 +882,8 @@ fn area_of(buttons: &[Button], frame: RECT, dpi: i32) -> Option<RECT> {
 }
 
 /// The title bar's colour row by row, read just inward of the cover, so that the cover is drawn like the bar beside it and a
-/// line along the window's top or under the bar runs on. Twelve columns, so that a mark is outvoted: a long title runs right up
-/// to the buttons, and its letters were copied across the cover. `None` when something else lies over the window there.
+/// line along the window's top or under the bar runs on. Twelve columns, so that the bar shows between the letters of a long
+/// title, which runs right up to the buttons. `None` when something else lies over the window there.
 fn read_back(h: HWND, area: RECT, frame: RECT, dpi: i32) -> Option<Vec<u32>> {
     let at_left = area.left + area.right < frame.left + frame.right;
     let middle = (area.top + area.bottom) / 2;
@@ -910,7 +910,8 @@ fn read_back(h: HWND, area: RECT, frame: RECT, dpi: i32) -> Option<Vec<u32>> {
             if BitBlt(dc, 0, 0, wide, tall, Some(screen), low, area.top, SRCCOPY).is_ok() {
                 let _ = GdiFlush();
                 let pixels = std::slice::from_raw_parts(bits.cast::<u32>(), (wide * tall) as usize);
-                rows = Some((0..tall).map(|y| look::agreed(&columns.iter().map(|x| pixels[(y * wide + x - low) as usize] & 0x00ff_ffff).collect::<Vec<_>>())).collect());
+                let samples: Vec<u32> = (0..tall).flat_map(|y| columns.iter().map(move |x| pixels[(y * wide + x - low) as usize] & 0x00ff_ffff)).collect();
+                rows = Some(look::bar_rows(&samples, columns.len()));
             }
             SelectObject(dc, before);
             let _ = DeleteObject(bitmap.into());
