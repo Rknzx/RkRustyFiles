@@ -14,7 +14,7 @@ public static class Trace {
   [DllImport("kernel32.dll")] static extern uint GetTickCount();
   static readonly Stopwatch clock = Stopwatch.StartNew();
   static readonly List<string> log = new List<string>(); static Proc keep; static IntPtr A, B, Cover; static volatile bool on, stop;
-  static void Say(string what) { if (on) lock (log) log.Add(clock.Elapsed.TotalMilliseconds.ToString("F1") + " " + what); }
+  static void Say(string what) { if (on) lock (log) log.Add((DateTime.UtcNow - new DateTime(1970, 1, 1)).TotalMilliseconds.ToString("F1") + " " + what); }
   static bool Higher(IntPtr lower, IntPtr upper) { for (var h = GetWindow(lower, 3); h != IntPtr.Zero; h = GetWindow(h, 3)) if (h == upper) return true; return false; }
   static string Name(IntPtr h) { return h == A ? "A" : h == B ? "B" : h == Cover ? "coverA" : null; }
   public static void Listen() {
@@ -50,13 +50,17 @@ Write-Host "INFO Windows build $([Environment]::OSVersion.Version.Build)"
 Start-Process (Join-Path $dir 'trafficlights.exe') -ArgumentList '--start'; Start-Sleep 4
 function Note { $p = Start-Process notepad -PassThru; Start-Sleep 4; foreach ($o in [W]::Top()) { $id = 0; [void][W]::GetWindowThreadProcessId($o, [ref]$id); if ($id -eq $p.Id -and [W]::IsWindowVisible($o) -and [W]::Class($o) -eq 'Notepad') { return $o } } }
 $a = Note; $b = Note
+Write-Host "INFO A $a B $b"
 [void][W]::MoveWindow($a, 100, 100, 600, 450, $true); [void][W]::MoveWindow($b, 480, 60, 480, 450, $true)
 [Trace]::Listen()
-foreach ($n in 1..6) {
+foreach ($n in 1..10) {
+  # (a click first: it gives this script the right to move windows to the front)
+  [void][W]::SetCursorPos(1000, 740); [W]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); [W]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
   Front $a; Front $b; [void][W]::SetCursorPos(990, 700); Start-Sleep -Milliseconds (700 + 37 * $n)
   $ca = Cover $a
   [Trace]::Start($a, $b, $ca); [void][W]::SetForegroundWindow($a); $lines = [Trace]::Stop()
   Write-Host "INFO switch $n"; $lines | ForEach-Object { Write-Host "INFO   $_" }
 }
+Get-Content (Join-Path $env:TEMP 'lights-timing.log') -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "INFO log $_" }
 Get-Process notepad, trafficlights -ErrorAction SilentlyContinue | Stop-Process -Force
 Write-Host 'RESULT 0 failed'

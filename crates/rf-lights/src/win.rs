@@ -612,6 +612,7 @@ unsafe extern "system" fn on_event(_: HWINEVENTHOOK, event: u32, h: HWND, object
             look();
         }
         EVENT_SYSTEM_FOREGROUND | EVENT_SYSTEM_MINIMIZEEND => {
+            note(format_args!("event foreground {:?}", h.0));
             CAME.set(Some((h.0 as isize, Instant::now() + CAME_FOR)));
             let windows = all_windows();
             settle(&windows, &Raisers::now(&windows));
@@ -928,6 +929,7 @@ fn area_of(buttons: &[Button], frame: RECT, dpi: i32) -> Option<RECT> {
 /// line along the window's top or under the bar runs on. Twelve columns, so that the bar shows between the letters of a long
 /// title, which runs right up to the buttons. `None` when something else lies over the window there.
 fn read_back(h: HWND, area: RECT, frame: RECT, dpi: i32) -> Option<Vec<u32>> {
+    let _took = Took("read", Instant::now());
     let at_left = area.left + area.right < frame.left + frame.right;
     let middle = (area.top + area.bottom) / 2;
     let at = |d: i32| if at_left { area.right + d * dpi / 96 } else { area.left - 1 - d * dpi / 96 };
@@ -1197,6 +1199,24 @@ impl<'a> Raisers<'a> {
 
 /// The window in front, and whether it came there a moment ago. Then it is the one told of, which Windows may not yet name as in
 /// front when asked.
+fn note(what: std::fmt::Arguments) {
+    use std::io::Write;
+    let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_micros() as f64 / 1000.0;
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(std::env::temp_dir().join("lights-timing.log")) {
+        let _ = writeln!(f, "{ms:.1} {what}");
+    }
+}
+
+struct Took(&'static str, Instant);
+impl Drop for Took {
+    fn drop(&mut self) {
+        let ms = self.1.elapsed().as_secs_f64() * 1000.0;
+        if ms > 3.0 {
+            note(format_args!("{} took {ms:.1} ms", self.0));
+        }
+    }
+}
+
 fn front_now() -> (HWND, bool) {
     match CAME.get().filter(|&(_, until)| Instant::now() < until) {
         Some((h, _)) => (HWND(h as *mut _), true),
@@ -1208,6 +1228,7 @@ fn front_now() -> (HWND, bool) {
 /// Puts the lifted covers, and that of the window in front, at the level each belongs at. Asks no window anything and needs
 /// nothing a look holds, so that a switch from one window to another is followed at once.
 fn settle(windows: &[HWND], raisers: &Raisers) {
+    let _took = Took("settle", Instant::now());
     let front = front_now().0;
     let Ok(mut places) = PLACES.with(|places| places.try_borrow().map(|p| p.iter().map(|(&h, &(o, place))| (HWND(h as *mut _), HWND(o as *mut _), place)).collect::<Vec<_>>())) else { return };
     // (the front one's last, so that its cover ends up uppermost)
@@ -1237,6 +1258,10 @@ fn forget_place(h: HWND) {
 /// Keeps the overlay over its window: right above it, so that what covers the window covers the circles too, or `lifted` above
 /// every ordinary window. A window that is always on top keeps its cover right above it in any case.
 fn stack(overlay: HWND, target: HWND, lifted: bool) {
+    let _took = Took("stack", Instant::now());
+    if lifted && !topmost(overlay) {
+        note(format_args!("lift {:?}", target.0));
+    }
     // SAFETY: plain window calls on live handles
     unsafe {
         let shown = IsWindowVisible(overlay).as_bool();
@@ -1273,6 +1298,7 @@ fn stack(overlay: HWND, target: HWND, lifted: bool) {
 
 /// Draws the cover of a window standing at `frame` where it belongs, or moves it there when nothing in it changed.
 fn paint(l: &mut Lights, area: RECT, frame: RECT, dpi: i32) {
+    let _took = Took("paint", Instant::now());
     let mut pointer = POINT::default();
     // SAFETY: plain read
     let _ = unsafe { GetCursorPos(&mut pointer) };
@@ -1381,6 +1407,7 @@ fn still_moving(h: HWND) -> bool {
 }
 
 fn look() {
+    let _took = Took("look", Instant::now());
     // (while a window is being moved nothing else is done: asking and reading would hold the cover back)
     let moving = MOVING.get();
     if moving != 0 {
