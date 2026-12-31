@@ -1166,7 +1166,7 @@
     {
       "id": "trafficlights",
       "name": "Traffic Lights",
-      "version": "0.3.0",
+      "version": "0.4.0",
       "license": "MIT",
       "by": "community",
       "author": "Rknzx",
@@ -1175,13 +1175,13 @@
       "uninstall": "--uninstall",
       "icon": "https://raw.githubusercontent.com/Rknzx/RkRustyFiles/main/crates/rf-lights/assets/trafficlights-256.png",
       "summary": "Red, yellow and green window buttons, on every app, or in colours of your choice.",
-      "description": "Draws a circle in place of every window's close, maximise and minimise buttons (red, green and yellow, or colours you choose). Only a click on a circle presses a button: the space round them still drags the window, and a right click there shows the window's menu. rustyfiles draws its own. Windows that do not tell where their buttons are, and programs run as administrator, keep their ordinary buttons.",
-      "usage": "Open shows its window: turn it on or off, choose the colour of each button and the sign it shows under the pointer, set the gap between the circles, and pick a dark or light window.",
+      "description": "Draws a circle in place of every window's close, maximise and minimise buttons (red, green and yellow, or colours you choose). Only a click on a circle presses a button: the space round them still drags the window, and a right click there shows the window's menu. rustyfiles draws its own. Picture-in-picture windows are left alone. Windows that do not tell where their buttons are, and programs run as administrator, keep their ordinary buttons.",
+      "usage": "Open shows its window: turn it on or off, choose the colour of each button and the sign it shows under the pointer, set the gap between the circles and how high each one sits, and pick a dark or light window.",
       "files": {
         "x64": {
-          "url": "https://github.com/Rknzx/RkRustyFiles/releases/download/addon-trafficlights-v0.3.0/trafficlights-0.3.0-x64.zip",
-          "sha256": "0362dbdc52926a9a6f38003d875e03a6c3428c86f18845ef9fdd42f8e24eb3b9",
-          "size": 245431
+          "url": "https://github.com/Rknzx/RkRustyFiles/releases/download/addon-trafficlights-v0.4.0/trafficlights-0.4.0-x64.zip",
+          "sha256": "f29e8158b76aa7c74479aa8d20dea43229749b5f296fb1b59d796f8c292eb5f6",
+          "size": 252587
         }
       }
     }
