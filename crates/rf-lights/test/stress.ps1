@@ -766,6 +766,31 @@ Section 'a bigger scale (150 %)' {
   }
   Try-Program 'notepad-150' 'notepad' 'right' $n.window
   Stop-Process -Id $n.process.Id -Force -ErrorAction SilentlyContinue
+  # (the add-on's own window where the screen has less room than it wants at this scale, as a laptop's of 768 rows: all of it
+  # on the screen)
+  $all = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea.Bottom
+  $room = [System.Runtime.InteropServices.Marshal]::AllocHGlobal(16)
+  $down = { param($to) [System.Runtime.InteropServices.Marshal]::Copy([int[]]@(0, 0, $script:screen.Width, $to), 0, $room, 4); [void][W]::SystemParametersInfo(0x002F, 0, $room, 2); Start-Sleep 1 }
+  & $down 708
+  [void][W]::SetCursorPos(500, 400)
+  $p = Start-Process (Join-Path $dir 'trafficlights.exe') -ArgumentList '--lang', 'en' -PassThru; Start-Sleep 3
+  $s = [W]::FindWindow('rustyfiles.TrafficLights.Settings', [NullString]::Value)
+  Check 'its own window opens with little room' ($s -ne [IntPtr]::Zero)
+  if ($s -ne [IntPtr]::Zero) {
+    $r = Rect $s
+    Write-Host "INFO its window stands at $($r.L),$($r.T),$($r.Rt),$($r.B) with room down to 708"
+    Check 'and is all on the screen' ($r.T -ge 0 -and $r.B -le 708)
+    $img = Grab; $m = New-Object System.IO.MemoryStream
+    $img.Clone((New-Object System.Drawing.Rectangle $r.L, $r.T, ($r.Rt - $r.L), ($r.B - $r.T)), $img.PixelFormat).Save($m, [System.Drawing.Imaging.ImageFormat]::Png)
+    Write-Host "PICTURE settings-small $([Convert]::ToBase64String($m.ToArray()))"
+    $img.Dispose()
+    # (its close button, at its top right, scaled with the rest)
+    $k = ($r.Rt - $r.L) / 420
+    Click ([int]($r.Rt - 23 * $k)) ([int]($r.T + 16 * $k)); Start-Sleep 1
+    Check 'and its close button is where it is drawn' (-not [W]::IsWindow($s))
+    Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+  }
+  & $down $all
 }
 
 Stop-Lights

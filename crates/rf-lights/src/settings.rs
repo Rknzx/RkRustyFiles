@@ -422,7 +422,7 @@ fn paint(h: HWND) {
         let target = BeginPaint(h, &mut ps);
         let _ = GetClientRect(h, &mut client);
         let (w, hgt) = (client.right, client.bottom);
-        let scale = GetDpiForWindow(h).max(96) as f32 / 96.0;
+        let scale = dpi_of(h) as f32 / 96.0;
         let info = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -hgt, biPlanes: 1, biBitCount: 32, ..Default::default() }, ..Default::default() };
         let dc = CreateCompatibleDC(Some(target));
         let mut bits = std::ptr::null_mut();
@@ -548,10 +548,18 @@ fn hover(h: HWND, spot: Option<Spot>) {
     }
 }
 
+/// The dots per inch the window is drawn at: its screen's, or fewer where it would then be taller than the screen has room
+/// for (768 rows at 150 %), so that all of it can be reached.
+fn dpi_of(h: HWND) -> i32 {
+    let mut monitor = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+    // SAFETY: plain reads; `monitor` states its own size
+    let (own, read) = unsafe { (GetDpiForWindow(h).max(96) as i32, GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut monitor).as_bool()) };
+    if read { own.min((monitor.rcWork.bottom - monitor.rcWork.top) * 96 / HEIGHT) } else { own }
+}
+
 /// The point of a mouse message in px at 100 %.
 fn point(h: HWND, l: LPARAM) -> (i32, i32) {
-    // SAFETY: a plain read
-    let dpi = unsafe { GetDpiForWindow(h) }.max(96) as i32;
+    let dpi = dpi_of(h);
     ((l.0 as i16 as i32) * 96 / dpi, ((l.0 >> 16) as i16 as i32) * 96 / dpi)
 }
 
@@ -565,7 +573,7 @@ unsafe extern "system" fn window_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> 
             WM_NCHITTEST => {
                 let mut p = POINT { x: l.0 as i16 as i32, y: (l.0 >> 16) as i16 as i32 };
                 let _ = ScreenToClient(h, &mut p);
-                let dpi = GetDpiForWindow(h).max(96) as i32;
+                let dpi = dpi_of(h);
                 let (x, y) = (p.x * 96 / dpi, p.y * 96 / dpi);
                 return LRESULT(if (0..BAR).contains(&y) && !within(CLOSE, x, y) { HTCAPTION } else { HTCLIENT } as isize);
             }
@@ -602,7 +610,8 @@ unsafe extern "system" fn window_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> 
             }
             WM_DPICHANGED => {
                 let r = *(l.0 as *const RECT);
-                let _ = SetWindowPos(h, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
+                let dpi = dpi_of(h);
+                let _ = SetWindowPos(h, None, r.left, r.top, WIDTH * dpi / 96, HEIGHT * dpi / 96, SWP_NOZORDER | SWP_NOACTIVATE);
                 repaint(h);
             }
             WM_DESTROY => PostQuitMessage(0),
@@ -645,7 +654,7 @@ pub fn show() {
         let _ = GetMonitorInfoW(MonitorFromPoint(pointer, MONITOR_DEFAULTTOPRIMARY), &mut monitor);
         let work = monitor.rcWork;
         let _ = SetWindowPos(window, None, work.left, work.top, 0, 0, SWP_NOSIZE | SWP_NOZORDER);
-        let dpi = GetDpiForWindow(window).max(96) as i32;
+        let dpi = dpi_of(window);
         let (wide_, tall) = (WIDTH * dpi / 96, HEIGHT * dpi / 96);
         let _ = SetWindowPos(window, None, (work.left + work.right - wide_) / 2, (work.top + work.bottom - tall) / 2, wide_, tall, SWP_NOZORDER);
         SetTimer(Some(window), 1, 500, None);
