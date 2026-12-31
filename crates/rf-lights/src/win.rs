@@ -1,6 +1,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::*;
@@ -22,6 +23,8 @@ use rf_lights::look::{self, Look};
 const CONTROL: PCWSTR = w!("rustyfiles.TrafficLights");
 /// Asks the running copy to read the circles' look again.
 const LOOK_CHANGED: u32 = WM_APP + 1;
+/// The reader has read a title bar's colour.
+const READ_DONE: u32 = WM_APP + 2;
 const LIGHTS: PCWSTR = w!("rustyfiles.TrafficLight");
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const RUN_NAME: &str = "rustyfiles Traffic Lights";
@@ -111,6 +114,9 @@ struct Lights {
     back: Vec<u32>,
     /// When the title bar's colour was last looked for.
     read: Option<Instant>,
+    /// It has not been seen yet, or is being read.
+    unread: bool,
+    reading: bool,
     drawn: Option<Picture>,
     /// The buttons are ones Windows draws itself, which can be switched off.
     native: bool,
@@ -142,7 +148,20 @@ struct Drag {
     sent: POINT,
 }
 
+/// A title bar whose colour is to be read. That is done off the thread that places the covers: a read from the screen takes some
+/// 15 to 60 ms where no graphics card helps, and a switch to another window waited behind it.
+struct Read {
+    window: isize,
+    area: RECT,
+    frame: RECT,
+    dpi: i32,
+}
+
+/// What a title bar was read to be: its window, and its colour row by row.
+type Told = (isize, Option<Vec<u32>>);
+
 thread_local! {
+    static READER: RefCell<Option<(Sender<Read>, Receiver<Told>)>> = const { RefCell::new(None) };
     static ALL: RefCell<HashMap<isize, Lights>> = RefCell::new(HashMap::new());
     /// The window its user is moving or resizing, or 0.
     static MOVING: Cell<isize> = const { Cell::new(0) };
@@ -152,6 +171,8 @@ thread_local! {
     static FRONT_FRESH_UNTIL: Cell<Option<Instant>> = const { Cell::new(None) };
     /// The window that came to the front, and until when it counts as just come.
     static CAME: Cell<Option<(isize, Instant)>> = const { Cell::new(None) };
+    /// The window last seen in front.
+    static LAST_FRONT: Cell<isize> = const { Cell::new(0) };
     /// Each window's cover and where it belongs. Apart from `ALL`, so that a window coming forward has its cover put over it at
     /// once, also while a look is under way and waits for a window that is slow to answer.
     static PLACES: RefCell<HashMap<isize, (isize, RECT)>> = RefCell::new(HashMap::new());
@@ -301,6 +322,7 @@ pub fn run() {
         }
         let version = wide(env!("CARGO_PKG_VERSION"));
         let Ok(control) = CreateWindowExW(WS_EX_TOOLWINDOW, CONTROL, PCWSTR(version.as_ptr()), WS_POPUP, 0, 0, 0, 0, None, None, Some(module.into()), None) else { return };
+        start_reader(control);
         SetTimer(Some(control), 1, EVERY_MS, None);
         SetTimer(Some(control), 2, 3000, None);
         if let Ok(own) = std::env::current_exe().and_then(std::fs::canonicalize) {
@@ -321,6 +343,53 @@ pub fn run() {
             DispatchMessageW(&msg);
         }
     }
+}
+
+/// Starts the thread that reads title bars' colours, which tells `control` of each one read.
+fn start_reader(control: HWND) {
+    let (ask, asked) = channel::<Read>();
+    let (tell, told) = channel::<Told>();
+    let control = control.0 as isize;
+    std::thread::spawn(move || {
+        for r in asked {
+            let rows = read_back(HWND(r.window as *mut _), r.area, r.frame, r.dpi);
+            if tell.send((r.window, rows)).is_err() {
+                break;
+            }
+            // SAFETY: a message without pointers
+            let _ = unsafe { PostMessageW(Some(HWND(control as *mut _)), READ_DONE, WPARAM(0), LPARAM(0)) };
+        }
+    });
+    READER.set(Some((ask, told)));
+}
+
+/// Puts what has been read on the covers.
+fn take_reads(all: &mut HashMap<isize, Lights>) {
+    READER.with_borrow(|reader| {
+        let Some((_, told)) = reader else { return };
+        while let Ok((key, rows)) = told.try_recv() {
+            let Some(l) = all.get_mut(&key) else { continue };
+            l.reading = false;
+            let Some(rows) = rows else { continue };
+            l.unread = false;
+            if rows == l.back {
+                continue;
+            }
+            l.back = rows;
+            // (a window on the move is painted by what follows it)
+            if l.drawn.is_none() || MOVING.get() != 0 {
+                continue;
+            }
+            let h = HWND(key as *mut _);
+            // SAFETY: a plain read
+            let dpi = unsafe { GetDpiForWindow(h) }.max(96) as i32;
+            if let Some(frame) = frame_of(h)
+                && let Some(area) = area_of(&l.buttons, frame, dpi)
+            {
+                paint(l, area, frame, dpi);
+            }
+        }
+    });
 }
 
 /// What a mouse message on a cover asks for.
@@ -580,6 +649,15 @@ unsafe extern "system" fn control_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) 
                 freshen();
                 DefWindowProcW(h, m, wp, lp)
             }
+            READ_DONE => {
+                ALL.with(|all| {
+                    // (busy: a look is under way, and the next one takes it)
+                    if let Ok(mut all) = all.try_borrow_mut() {
+                        take_reads(&mut all);
+                    }
+                });
+                LRESULT(0)
+            }
             LOOK_CHANGED => {
                 LOOK.set(look::load());
                 look();
@@ -612,7 +690,12 @@ unsafe extern "system" fn on_event(_: HWINEVENTHOOK, event: u32, h: HWND, object
             look();
         }
         EVENT_SYSTEM_FOREGROUND | EVENT_SYSTEM_MINIMIZEEND => {
-            CAME.set(Some((h.0 as isize, Instant::now() + CAME_FOR)));
+            // (not for one that another has followed by now: this may be read a moment late)
+            // SAFETY: a plain read
+            let front = unsafe { GetForegroundWindow() };
+            if front == h || front.0.is_null() {
+                came_forward(h);
+            }
             let windows = all_windows();
             settle(&windows, &Raisers::now(&windows));
             freshen();
@@ -1195,6 +1278,20 @@ impl<'a> Raisers<'a> {
     }
 }
 
+fn came_forward(h: HWND) {
+    LAST_FRONT.set(h.0 as isize);
+    CAME.set(Some((h.0 as isize, Instant::now() + CAME_FOR)));
+}
+
+/// Notes a window that came to the front, which may be seen here before Windows tells of it.
+fn notice_front() {
+    // SAFETY: a plain read
+    let front = unsafe { GetForegroundWindow() };
+    if !front.0.is_null() && front.0 as isize != LAST_FRONT.get() {
+        came_forward(front);
+    }
+}
+
 /// The window in front, and whether it came there a moment ago. Then it is the one told of, which Windows may not yet name as in
 /// front when asked.
 fn front_now() -> (HWND, bool) {
@@ -1208,6 +1305,7 @@ fn front_now() -> (HWND, bool) {
 /// Puts the lifted covers, and that of the window in front, at the level each belongs at. Asks no window anything and needs
 /// nothing a look holds, so that a switch from one window to another is followed at once.
 fn settle(windows: &[HWND], raisers: &Raisers) {
+    notice_front();
     let front = front_now().0;
     let Ok(mut places) = PLACES.with(|places| places.try_borrow().map(|p| p.iter().map(|(&h, &(o, place))| (HWND(h as *mut _), HWND(o as *mut _), place)).collect::<Vec<_>>())) else { return };
     // (the front one's last, so that its cover ends up uppermost)
@@ -1417,6 +1515,7 @@ fn look() {
     ALL.with(|all| {
         let Ok(mut all) = all.try_borrow_mut() else { return };
         all.values_mut().for_each(|l| l.seen = false);
+        take_reads(&mut all);
         // (asking a window costs a few dozen messages: a few windows a look, the rest in the next ones)
         let mut may_ask = 3;
         for &h in &windows {
@@ -1484,7 +1583,7 @@ fn look() {
                     // SAFETY: a read of the system's window colour, for a title bar that has not been seen yet
                     let plain = unsafe { GetSysColor(COLOR_WINDOW) };
                     let plain = (plain & 0xff) << 16 | (plain & 0xff00) | (plain >> 16 & 0xff);
-                    all.insert(key, Lights { overlay, spots: Vec::new(), pressed: None, held: None, buttons, dead: not_offered(h), asked: Instant::now(), asked_size: size, size, insets, shape: (false, dpi), back: vec![plain], read: None, drawn: None, native, bare: false, at: (0, 0), seen: true });
+                    all.insert(key, Lights { overlay, spots: Vec::new(), pressed: None, held: None, buttons, dead: not_offered(h), asked: Instant::now(), asked_size: size, size, insets, shape: (false, dpi), back: vec![plain], read: None, unread: true, reading: false, drawn: None, native, bare: false, at: (0, 0), seen: true });
                 }
             }
             let Some(l) = all.get_mut(&key) else { continue };
@@ -1514,9 +1613,15 @@ fn look() {
                 true => FRONT_AGAIN,
                 false => READ_AGAIN,
             };
-            if !pointed && l.read.is_none_or(|at| !held && at.elapsed() >= again) {
-                if let Some(back) = read_back(h, area, frame, dpi) {
-                    l.back = back;
+            if !pointed && !l.reading && l.read.is_none_or(|at| !held && at.elapsed() >= again) {
+                // (a new cover's first look is taken here and now: shown in a colour not yet looked at, it was a box for a
+                // moment. Every later one is the reader's work)
+                if l.unread {
+                    if let Some(back) = read_back(h, area, frame, dpi) {
+                        (l.back, l.unread) = (back, false);
+                    }
+                } else {
+                    l.reading = READER.with_borrow(|reader| reader.as_ref().is_some_and(|(ask, _)| ask.send(Read { window: key, area, frame, dpi }).is_ok()));
                 }
                 // (also when something lay over it: asking where it shows costs the other programs a message a time)
                 l.read = Some(Instant::now());
