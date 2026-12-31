@@ -125,13 +125,14 @@ struct Drag {
     /// The window's thread, whose input this one shares while Windows moves the window.
     thread: u32,
     timer: usize,
-    /// When the pull began, and where the pointer was then.
+    /// When the pull began, and where the pointer and the window were then.
     since: Instant,
     at: POINT,
+    was: RECT,
     /// Windows has begun to move it.
     started: bool,
-    /// Since when the button has been up.
-    up: Option<Instant>,
+    /// Since when the button has been up, and where the pointer was when it came up.
+    up: Option<(Instant, POINT)>,
     /// The window is moved from here: where the pointer holds it, from its corner.
     carried: Option<POINT>,
     /// Where the pointer was when the window was last asked to follow it.
@@ -429,12 +430,13 @@ fn pull(target: HWND) {
             return;
         }
         let joined = !store && AttachThreadInput(GetCurrentThreadId(), thread, true).as_bool();
-        let mut at = POINT::default();
+        let (mut at, mut was) = (POINT::default(), RECT::default());
         let _ = GetCursorPos(&mut at);
+        let _ = GetWindowRect(target, &mut was);
         let _ = SetForegroundWindow(target);
         let timer = SetTimer(None, 0, 10, Some(dragging));
         let carried = (!joined).then(|| grip_of(target, at));
-        DRAG.set(Some(Drag { target: target.0 as isize, thread, timer, since: Instant::now(), at, started: false, up: None, carried, sent: at }));
+        DRAG.set(Some(Drag { target: target.0 as isize, thread, timer, since: Instant::now(), at, was, started: false, up: None, carried, sent: at }));
         if !joined {
             return;
         }
@@ -479,14 +481,15 @@ unsafe extern "system" fn dragging(_: HWND, _: u32, _: usize, _: u32) {
         if let Some(grip) = drag.carried {
             let mut pointer = POINT::default();
             let _ = GetCursorPos(&mut pointer);
+            // (only when the pointer has moved: a slow program must not be left a queue of moves to work through. The last
+            // stretch before the button came up is still to be made)
+            if pointer != drag.sent {
+                drag.sent = pointer;
+                carry(target, pointer, grip);
+            }
             if !down {
                 drop_at(target, pointer);
                 return end_drag();
-            }
-            // (only when the pointer has moved: a slow program must not be left a queue of moves to work through)
-            if pointer != drag.sent {
-                drag.sent = pointer;
-                let _ = SetWindowPos(target, None, pointer.x - grip.x, pointer.y - grip.y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
             }
         } else if down {
             drag.up = None;
@@ -496,14 +499,31 @@ unsafe extern "system" fn dragging(_: HWND, _: u32, _: usize, _: u32) {
                 drag.carried = Some(grip_of(target, drag.at));
             }
         } else {
-            let up = *drag.up.get_or_insert_with(Instant::now);
+            let (up, released) = *drag.up.get_or_insert_with(|| {
+                let mut pointer = POINT::default();
+                let _ = GetCursorPos(&mut pointer);
+                (Instant::now(), pointer)
+            });
             // (a moment for a busy program to begin the move it was asked for; a move that never ends is given up on)
             if up.elapsed() >= Duration::from_secs(2) || (!moving && up.elapsed() >= Duration::from_millis(150)) {
+                // (let go of before any move had begun, and sooner than the window is taken over above: a quick flick of a
+                // window that takes no notice of being asked. It goes where the pointer took it all the same)
+                let mut now = RECT::default();
+                if !drag.started && GetWindowRect(target, &mut now).is_ok() && now == drag.was && released != drag.at {
+                    carry(target, released, grip_of(target, drag.at));
+                    drop_at(target, released);
+                }
                 return end_drag();
             }
         }
     }
     DRAG.set(Some(drag));
+}
+
+/// Puts a window we move ourselves where the pointer holds it. Asked, not waited for: a slow program must not stall us.
+fn carry(target: HWND, pointer: POINT, grip: POINT) {
+    // SAFETY: a request without pointers
+    let _ = unsafe { SetWindowPos(target, None, pointer.x - grip.x, pointer.y - grip.y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS) };
 }
 
 /// Where a pointer at `at` holds a window we move ourselves; a maximised one is put back first, held at the same share of

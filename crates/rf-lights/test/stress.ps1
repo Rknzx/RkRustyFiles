@@ -108,7 +108,11 @@ if ($kind -eq 'churn') {
   }
   return
 }
-$f = New-Object System.Windows.Forms.Form
+if ($kind -eq 'deaf') {
+  # a window that takes no notice of being asked to move, as a Store app's and some games' and tools' do not
+  Add-Type -ReferencedAssemblies System.Windows.Forms -TypeDefinition 'public class Deaf : System.Windows.Forms.Form { protected override void WndProc(ref System.Windows.Forms.Message m) { if (m.Msg == 0x112 && ((int)m.WParam & 0xFFF0) == 0xF010) return; base.WndProc(ref m); } }'
+  $f = New-Object Deaf
+} else { $f = New-Object System.Windows.Forms.Form }
 $f.Text = $title; $f.StartPosition = 'Manual'; $f.Location = New-Object System.Drawing.Point 160, 120; $f.Size = New-Object System.Drawing.Size 640, 420
 if ($kind -eq 'mirrored') { $f.RightToLeft = 'Yes'; $f.RightToLeftLayout = $true }
 if ($kind -eq 'dialog') { $f.FormBorderStyle = 'FixedDialog'; $f.MaximizeBox = $false; $f.MinimizeBox = $false }
@@ -412,6 +416,31 @@ Section 'a title that runs up to the buttons' {
     Picture 'long-title' $h
   }
   Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue; Start-Sleep 1
+}
+
+# Windows now and then begins no move when asked (once in the tests of 0.4.0, on a plain Notepad); the window is then moved from
+# here, after a third of a second of holding, or when a quicker flick is let go of
+Section 'a window that takes no notice of being asked to move' {
+  $w = Open-Form 'stress-deaf' 'deaf'
+  $d = Dots $w.window
+  Check 'it has its three circles' ($d.red -and $d.green -and $d.yellow)
+  if ($d.red -and $d.green) {
+    $x = [int](($d.red[0] + $d.green[0]) / 2); $y = $d.red[1]
+    foreach ($try in @(@('flicked', 30), @('held', 700))) {
+      Front $w.window
+      $was = Rect $w.window
+      MoveTo $x $y; Start-Sleep -Milliseconds 300
+      [W]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 40
+      MoveTo ($x - 12) ($y + 12); Start-Sleep -Milliseconds 40
+      MoveTo ($x - 80) ($y + 90); Start-Sleep -Milliseconds $try[1]
+      [W]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 800
+      $now = Rect $w.window
+      Write-Host "INFO $($try[0]): the window went $($now.L - $was.L),$($now.T - $was.T) for a pull of -80,90"
+      Check "$($try[0]), it goes where it was pulled" ([Math]::Abs($now.L - $was.L + 80) -le 25 -and [Math]::Abs($now.T - $was.T - 90) -le 25)
+      [void][W]::MoveWindow($w.window, $was.L, $was.T, $was.Rt - $was.L, $was.B - $was.T, $true); Start-Sleep 2
+    }
+  }
+  Close $w
 }
 
 Section 'a full-screen window without a title bar' {
