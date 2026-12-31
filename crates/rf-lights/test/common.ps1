@@ -145,6 +145,9 @@ function Grip($f, $fromEdge, $atLeft) {
 function Pull($h, $x, $y) {
   $was = Rect $h; $zoomed = [W]::IsZoomed($h)
   MoveTo $x $y; Start-Sleep -Milliseconds 300
+  # (for the record again: what was pressed, the cover or the window beneath it)
+  $at = New-Object W+P; $at.X = $x; $at.Y = $y
+  $pressed = [W]::Class([W]::GetAncestor([W]::WindowFromPoint($at), 2))
   [W]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 150
   # (toward the middle of the screen: pulled into its side edge a window snaps there, and reads as not having moved)
   $toward = if ($x -lt [System.Windows.Forms.Screen]::PrimaryScreen.Bounds.Width / 2) { 1 } else { -1 }
@@ -155,7 +158,7 @@ function Pull($h, $x, $y) {
   [W]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 600
   $now = Rect $h
   $moved = [Math]::Abs($now.L - $was.L) -gt 30 -or [Math]::Abs($now.T - $was.T) -gt 30
-  if (-not $moved) { Write-Host "INFO a pull at $x,$y did not move the window: in a move when let go: $(($gui.flags -band 2) -ne 0), in front: $([W]::GetForegroundWindow() -eq $h)" }
+  if (-not $moved) { $o = Cover $h; $c = Rect $o; Write-Host "INFO a pull at $x,$y did not move the window: in a move when let go: $(($gui.flags -band 2) -ne 0), in front: $([W]::GetForegroundWindow() -eq $h), pressed on $pressed, window $($was.L),$($was.T),$($was.Rt),$($was.B), cover $($c.L),$($c.T),$($c.Rt),$($c.B)" }
   if ($zoomed) { [void][W]::ShowWindow($h, 3) } else { [void][W]::ShowWindow($h, 9); [void][W]::MoveWindow($h, $was.L, $was.T, $was.Rt - $was.L, $was.B - $was.T, $true) }
   Start-Sleep 2
   $moved
