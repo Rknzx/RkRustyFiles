@@ -146,8 +146,8 @@ function Latency {
   foreach ($k in 1..10) {
     Park; Start-Sleep -Milliseconds (250 + 23 * $k)
     [void][W]::SetCursorPos($f.Rt - 18, $c.T + 16)
-    # (the red circle, drawn darker under the pointer)
-    $hover += [W]::Until($f.Rt - 18, $c.T + 16, 0x00434AC6)
+    # (the red circle, drawn darker under the pointer; read beside its middle, where the pointer brings up a sign)
+    $hover += [W]::Until($f.Rt - 14, $c.T + 16, 0x00434AC6)
   }
   Park
   @{ colour = $colour; clicked = $clicked; hover = $hover }
