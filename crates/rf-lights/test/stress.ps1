@@ -227,6 +227,33 @@ Section 'one window over another' {
   Stop-Process -Id $a.process.Id, $b.process.Id -Force; Start-Sleep 1
 }
 
+# (as a player or Task Manager does with "always on top": the circles go where their window goes, both ways)
+Section 'a window set always on top, and back' {
+  $a = Notepad 100 100 600 400
+  $b = Notepad 350 80 600 400
+  $f = Frame $a.window; $x = $f.Rt - 18; $y = $f.T + 15
+  $press = { param($px, $py) [void][W]::SetCursorPos($px, $py); Start-Sleep -Milliseconds 150; [W]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 60; [W]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero) }
+  # how often, in a second and a half, what stands at a's red circle is not what it should be
+  $wrong = { param($ok) $n = 0; foreach ($i in 1..15) { if (-not (& $ok)) { $n++ }; Start-Sleep -Milliseconds 100 }; $n }
+  & $press 200 300; Start-Sleep 1
+  [void][W]::SetWindowPos($a.window, [IntPtr](-1), 0, 0, 0, 0, 0x13)
+  & $press 900 300; Start-Sleep 1
+  Check 'the window behind is in front' ([W]::GetForegroundWindow() -eq $b.window)
+  $n = & $wrong { (ClassAt $x $y) -eq 'rustyfiles.TrafficLight' }
+  Check "on top of all, it keeps its circles over the window in front ($n of 15 looks without)" ($n -eq 0)
+  [void][W]::SetWindowPos($a.window, [IntPtr](-2), 0, 0, 0, 0, 0x13)
+  & $press 200 300; Start-Sleep 1
+  & $press 900 300; Start-Sleep -Milliseconds 300
+  $n = & $wrong { (At $x $y) -eq $b.window }
+  Check "no longer on top, its circles stay behind the window in front ($n of 15 looks over it)" ($n -eq 0)
+  $o = Cover $a.window
+  Check 'and its cover is not on top of all either' ($o -ne [IntPtr]::Zero -and ([W]::GetWindowLong($o, -20) -band 8) -eq 0)
+  & $press 200 300
+  $ms = Until { (ClassAt $x $y) -eq 'rustyfiles.TrafficLight' } 3000
+  Check "brought forward again, its circles are on it within 200 ms ($ms ms)" ($ms -ge 0 -and $ms -le 200)
+  Stop-Process -Id $a.process.Id, $b.process.Id -Force; Start-Sleep 1
+}
+
 Section 'a menu on the right button' {
   $n = Notepad
   $d = Dots $n.window
