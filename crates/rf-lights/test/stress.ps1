@@ -112,6 +112,10 @@ if ($kind -eq 'deaf') {
   # a window that takes no notice of being asked to move, as a Store app's and some games' and tools' do not
   Add-Type -ReferencedAssemblies System.Windows.Forms -TypeDefinition 'public class Deaf : System.Windows.Forms.Form { protected override void WndProc(ref System.Windows.Forms.Message m) { if (m.Msg == 0x112 && ((int)m.WParam & 0xFFF0) == 0xF010) return; base.WndProc(ref m); } }'
   $f = New-Object Deaf
+} elseif ($kind -eq 'raising') {
+  # a window that raises itself at every press of a mouse button, as Chrome's does
+  Add-Type -ReferencedAssemblies System.Windows.Forms -TypeDefinition 'public class Raising : System.Windows.Forms.Form { [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool SetWindowPos(System.IntPtr h, System.IntPtr after, int x, int y, int cx, int cy, uint flags); protected override void WndProc(ref System.Windows.Forms.Message m) { if (m.Msg == 0x201 || m.Msg == 0x204 || m.Msg == 0x207) SetWindowPos(Handle, System.IntPtr.Zero, 0, 0, 0, 0, 0x13); if (m.Msg == 0x8001) SetWindowPos(Handle, (System.IntPtr)(m.WParam == System.IntPtr.Zero ? -2 : -1), 0, 0, 0, 0, 0x13); base.WndProc(ref m); } }'
+  $f = New-Object Raising
 } else { $f = New-Object System.Windows.Forms.Form }
 $f.Text = $title; $f.StartPosition = 'Manual'; $f.Location = New-Object System.Drawing.Point 160, 120; $f.Size = New-Object System.Drawing.Size 640, 420
 if ($kind -eq 'mirrored') { $f.RightToLeft = 'Yes'; $f.RightToLeftLayout = $true }
@@ -457,6 +461,64 @@ Section 'a message box' {
     Check 'and red closes it' (-not [W]::IsWindow($w.window) -or -not [W]::IsWindowVisible($w.window))
   }
   Close $w
+}
+
+# a click must never leave a window's own buttons in sight, however briefly, nor one window's circles on another
+Section 'a click and the circles stay' {
+  $a = Open-Form 'stress-raising-a' 'raising'; $b = Open-Form 'stress-raising-b' 'raising'
+  $press = @{ left = @(2, 4); right = @(8, 16); middle = @(0x20, 0x40) }
+  function Press($which) { [W]::mouse_event($press[$which][0], 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 70; [W]::mouse_event($press[$which][1], 0, 0, 0, [UIntPtr]::Zero) }
+  function Point($x, $y) { [void][W]::SetCursorPos($x, $y); Start-Sleep -Milliseconds 600 }
+  # b reaches over a's buttons and a not over b's; a point on each clear of the other
+  function Arrange {
+    [void][W]::MoveWindow($a.window, 100, 100, 600, 450, $true); [void][W]::MoveWindow($b.window, 480, 60, 480, 450, $true)
+    Front $b.window; Front $a.window
+  }
+  Arrange
+  foreach ($size in 'restored', 'maximised') {
+    if ($size -eq 'maximised') { [void][W]::ShowWindow($a.window, 3); Start-Sleep 2 }
+    foreach ($which in 'left', 'middle', 'right') {
+      Point 300 350; $o = Cover $a.window
+      if ($o -eq [IntPtr]::Zero) { Check "$size, it has its cover" $false; continue }
+      [Watch]::Bare($a.window, $o)
+      foreach ($n in 1..8) { Press $which; Start-Sleep -Milliseconds 250 }
+      [Watch]::Stop()
+      Write-Host "INFO $size, 8 $which clicks on a window that raises itself: over its cover $([Watch]::Times) times (longest $([Math]::Round([Watch]::LongestMs, 2)) ms)"
+      Check "$size, $which clicks: its buttons never come over the circles" ([Watch]::LongestMs -le 1)
+    }
+    [void][W]::ShowWindow($a.window, 9); Start-Sleep 1
+  }
+  # the pointer goes to the window behind, and a click raises that one over the first one's buttons
+  Arrange; Point 300 350; $o = Cover $a.window
+  [void][W]::SetCursorPos(850, 300); Start-Sleep -Milliseconds 400
+  [Watch]::Left($a.window, $o, $b.window); Press 'left'; Start-Sleep 1; [Watch]::Stop()
+  Write-Host "INFO a click on the window behind: the first one's circles stayed on it for $([Math]::Round([Watch]::LongestMs, 1)) ms"
+  Check 'a window clicked forward is free of the other one''s circles' ([Watch]::LongestMs -le 1 -and [Watch]::Higher($o, $b.window))
+  # switched to from outside, as by Alt+Tab or a dock, with the pointer still on the first
+  foreach ($n in 1..3) {
+    Arrange; Point 300 350; $o = Cover $a.window
+    [Watch]::Left($a.window, $o, $b.window); [void][W]::SetForegroundWindow($b.window); Start-Sleep 1; [Watch]::Stop()
+    Write-Host "INFO switch $n from outside: the first one's circles stayed on the new window for $([Math]::Round([Watch]::LongestMs, 1)) ms"
+    Check "switched to from outside ($n), the circles of the one before leave it within 50 ms" ([Watch]::Higher($a.window, $b.window) -and [Watch]::LongestMs -le 50)
+  }
+  # and switched to with the pointer elsewhere, a window whose buttons another one covered
+  foreach ($n in 1..3) {
+    Arrange; Front $b.window; Point 990 700; $o = Cover $a.window
+    [Watch]::Bare($a.window, $o); [void][W]::SetForegroundWindow($a.window); Start-Sleep 1; [Watch]::Stop()
+    Write-Host "INFO switch $n to a covered window: over its own cover for $([Math]::Round([Watch]::LongestMs, 1)) ms"
+    Check "a covered window switched to ($n) is not over its cover for a frame" ([Watch]::LongestMs -le 16 -and [Watch]::Higher($a.window, $o))
+  }
+  # an always-on-top window over the buttons stays over the circles
+  Arrange; Point 300 350; $o = Cover $a.window
+  [void][W]::PostMessage($b.window, 0x8001, [IntPtr]1, [IntPtr]::Zero); Start-Sleep 1
+  Check 'the other window is on top for good' (([W]::GetWindowLong($b.window, -20) -band 8) -ne 0)
+  Point 850 300; Point 300 350
+  Check 'an always-on-top window put over the buttons stays over the circles' ([Watch]::Higher($o, $b.window))
+  [void][W]::PostMessage($b.window, 0x8001, [IntPtr]0, [IntPtr]::Zero); Start-Sleep -Milliseconds 500
+  # the pointer gone, the cover is an ordinary window again, right above its own
+  Arrange; Point 990 700; $o = Cover $a.window
+  Check 'the pointer gone, the cover is an ordinary window right above its own' (([W]::GetWindowLong($o, -20) -band 8) -eq 0 -and [Watch]::Higher($a.window, $o))
+  Close $a; Close $b
 }
 
 # the cover takes the title bar's colour from beside it, where the letters of a long title are

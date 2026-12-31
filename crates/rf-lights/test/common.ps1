@@ -58,6 +58,36 @@ public static class W {
   }
 }
 '@
+# Watches the order of the windows without a break, to catch what lasts less than a frame.
+Add-Type @'
+using System; using System.Diagnostics; using System.Runtime.InteropServices; using System.Threading;
+public static class Watch {
+  [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr h, uint cmd);
+  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+  static Thread thread; static volatile bool stop;
+  public static long Times; public static double LongestMs;
+  // whether `upper` lies above `lower`
+  public static bool Higher(IntPtr lower, IntPtr upper) { for (var h = GetWindow(lower, 3); h != IntPtr.Zero; h = GetWindow(h, 3)) if (h == upper) return true; return false; }
+  static void Run(Func<bool> wrong) {
+    stop = false; Times = 0; LongestMs = 0;
+    thread = new Thread(() => {
+      var clock = Stopwatch.StartNew(); double since = -1;
+      while (!stop) {
+        bool bad = wrong(); var now = clock.Elapsed.TotalMilliseconds;
+        if (bad) { if (since < 0) { since = now; Times++; } LongestMs = Math.Max(LongestMs, now - since); }
+        else since = -1;
+        Thread.Yield();
+      }
+    });
+    thread.Priority = ThreadPriority.AboveNormal; thread.Start(); Thread.Sleep(100);
+  }
+  // a window lying over its own cover, or its cover gone
+  public static void Bare(IntPtr target, IntPtr cover) { Run(() => !IsWindowVisible(cover) || !Higher(target, cover)); }
+  // the cover of `a` above `b` while `b` lies above `a`: one window's circles on another that came over it
+  public static void Left(IntPtr a, IntPtr cover, IntPtr b) { Run(() => IsWindowVisible(cover) && Higher(a, b) && Higher(b, cover)); }
+  public static void Stop() { Thread.Sleep(100); stop = true; thread.Join(); }
+}
+'@
 $script:failed = 0
 function Check($what, $ok) { if ($ok) { Write-Host "PASS $what" } else { Write-Host "FAIL $what"; $script:failed++ } }
 function Grab {

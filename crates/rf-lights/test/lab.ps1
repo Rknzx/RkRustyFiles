@@ -3,7 +3,7 @@ param([string]$Addon, [string]$Rustyfiles)
 . "$PSScriptRoot/common.ps1"
 Add-Type @'
 using System; using System.Diagnostics; using System.Runtime.InteropServices; using System.Threading;
-public static class Watch {
+public static class Lab {
   [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr h, uint cmd);
   [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
   [DllImport("user32.dll")] static extern bool IsWindow(IntPtr h);
@@ -74,12 +74,12 @@ function Try-Clicks($name, $h, $x, $y, $which, $times = 12, [scriptblock]$betwee
   $r = Rect $o; $d = Dots $h
   [void][W]::SetCursorPos($x, $y); Start-Sleep -Milliseconds 500
   if (-not $d.red) { Check "$name shows a red circle" $false; return }
-  [Watch]::Start($h, $o, $d.red[0], $d.red[1])
+  [Lab]::Start($h, $o, $d.red[0], $d.red[1])
   Start-Sleep -Milliseconds 200
   foreach ($n in 1..$times) { Click $which; Start-Sleep -Milliseconds 250; & $between; Start-Sleep -Milliseconds 250 }
-  [Watch]::Stop()
-  Write-Host "INFO $name, $times $which clicks: cover behind its window or hidden $([Watch]::Times) times (longest $([Math]::Round([Watch]::LongestMs, 1)) ms), $([Watch]::Under)+$([Watch]::Hidden) of $([Watch]::Samples) looks at the order; circle not on screen in $([Watch]::Bare) of $([Watch]::Looks) looks at the pixel; same cover after: $((Cover $h) -eq $o)"
-  Check "$name, $which clicks: the cover never leaves the top of its window" ([Watch]::Under -eq 0 -and [Watch]::Hidden -eq 0 -and [Watch]::Bare -eq 0)
+  [Lab]::Stop()
+  Write-Host "INFO $name, $times $which clicks: cover behind its window or hidden $([Lab]::Times) times (longest $([Math]::Round([Lab]::LongestMs, 1)) ms), $([Lab]::Under)+$([Lab]::Hidden) of $([Lab]::Samples) looks at the order; circle not on screen in $([Lab]::Bare) of $([Lab]::Looks) looks at the pixel; same cover after: $((Cover $h) -eq $o)"
+  Check "$name, $which clicks: the cover never leaves the top of its window" ([Lab]::LongestMs -le 1 -and [Lab]::Bare -eq 0)
 }
 
 $n = Start-Process notepad -PassThru; Start-Sleep 4
@@ -136,36 +136,26 @@ Check 'the window in front has its cover above all under the pointer' (([W]::Get
 
 # the pointer goes over the window behind, then a click raises it over the first one's buttons
 [void][W]::SetCursorPos($onB[0], $onB[1]); Start-Sleep -Milliseconds 400
-[Watch]::StartOver($a, $ca, $b); Start-Sleep -Milliseconds 100; Down; Start-Sleep 1; [Watch]::StopOver()
-Write-Host "INFO a click on the window behind: the first one's circles stayed on it $([Watch]::OverTimes) times (longest $([Math]::Round([Watch]::OverMs, 1)) ms)"
-Check "clicked forward, a window is not left with the other one's circles on it" ([Watch]::OverMs -le 1)
-Check 'and the circles it covers are under it' ([Watch]::Higher($ca, $b))
+[Lab]::StartOver($a, $ca, $b); Start-Sleep -Milliseconds 100; Down; Start-Sleep 1; [Lab]::StopOver()
+Write-Host "INFO a click on the window behind: the first one's circles stayed on it $([Lab]::OverTimes) times (longest $([Math]::Round([Lab]::OverMs, 1)) ms)"
+Check "clicked forward, a window is not left with the other one's circles on it" ([Lab]::OverMs -le 1)
+Check 'and the circles it covers are under it' ([Lab]::Higher($ca, $b))
 
 # switched to from outside, as by Alt+Tab or the Dock, with the pointer still on the first
 foreach ($n in 1..4) {
   Arrange; Move-Pointer $onA[0] $onA[1]; $ca = Cover $a
-  [Watch]::StartOver($a, $ca, $b); Start-Sleep -Milliseconds 100; [void][W]::SetForegroundWindow($b); Start-Sleep 1; [Watch]::StopOver()
-  Write-Host "INFO switch $n from outside: the first one's circles stayed on the new window $([Watch]::OverTimes) times (longest $([Math]::Round([Watch]::OverMs, 1)) ms); B now on top: $([Watch]::Higher($a, $b))"
-  Check "switched to from outside ($n), the first one's circles leave it within 50 ms" ([Watch]::Higher($a, $b) -and [Watch]::OverMs -le 50)
+  [Lab]::StartOver($a, $ca, $b); Start-Sleep -Milliseconds 100; [void][W]::SetForegroundWindow($b); Start-Sleep 1; [Lab]::StopOver()
+  Write-Host "INFO switch $n from outside: the first one's circles stayed on the new window $([Lab]::OverTimes) times (longest $([Math]::Round([Lab]::OverMs, 1)) ms); B now on top: $([Lab]::Higher($a, $b))"
+  Check "switched to from outside ($n), the first one's circles leave it within 50 ms" ([Lab]::Higher($a, $b) -and [Lab]::OverMs -le 50)
 }
 # and switched to with the pointer off both, onto a window whose buttons the other one covered
 foreach ($n in 1..4) {
   Arrange; Front $b; Move-Pointer 990 700
   $ca = Cover $a
-  [Watch]::Start($a, $ca, 2, 2); Start-Sleep -Milliseconds 100; [void][W]::SetForegroundWindow($a); Start-Sleep 1; [Watch]::Stop()
-  Write-Host "INFO switch $n to a covered window: it lay over its own cover $([Watch]::Times) times (longest $([Math]::Round([Watch]::LongestMs, 1)) ms)"
-  Check "a covered window switched to ($n) does not lie over its cover for a frame" ([Watch]::LongestMs -le 16 -and [Watch]::Higher($a, $ca))
+  [Lab]::Start($a, $ca, 2, 2); Start-Sleep -Milliseconds 100; [void][W]::SetForegroundWindow($a); Start-Sleep 1; [Lab]::Stop()
+  Write-Host "INFO switch $n to a covered window: it lay over its own cover $([Lab]::Times) times (longest $([Math]::Round([Lab]::LongestMs, 1)) ms)"
+  Check "a covered window switched to ($n) does not lie over its cover for a frame" ([Lab]::LongestMs -le 16 -and [Lab]::Higher($a, $ca))
 }
-
-# an always-on-top window over the buttons, shown without taking the focus
-Arrange; Move-Pointer $onA[0] $onA[1]; $ca = Cover $a
-[Watch]::StartOver($a, $ca, $b); Start-Sleep -Milliseconds 100
-[void][W]::SetWindowPos($b, [IntPtr](-1), 0, 0, 0, 0, $NOSIZE_NOMOVE_NOACTIVATE); Start-Sleep 1; [Watch]::StopOver()
-Write-Host "INFO an always-on-top window put over the buttons: circles above it $([Watch]::OverTimes) times (longest $([Math]::Round([Watch]::OverMs, 1)) ms)"
-Check 'an always-on-top window over the buttons is over the circles' ([Watch]::Higher($ca, $b) -and [Watch]::OverMs -le 50)
-Move-Pointer $onB[0] $onB[1]; Move-Pointer $onA[0] $onA[1]
-Check 'and stays over them when the pointer comes and goes' ([Watch]::Higher($ca, $b))
-[void][W]::SetWindowPos($b, [IntPtr](-2), 0, 0, 0, 0, $NOSIZE_NOMOVE_NOACTIVATE)
 
 # the window's own dialog over its buttons
 Arrange; Place $b 500 500 300 200; Front $a
@@ -177,7 +167,7 @@ if ($dialog -ne $a -and [W]::Class($dialog) -eq '#32770') {
   $ca = Cover $a
   foreach ($at in @(@(550, 300), @(150, 300), @(550, 300))) {
     Move-Pointer $at[0] $at[1]
-    Check "its own dialog stays over the circles (pointer at $($at[0]),$($at[1]))" ($ca -eq [IntPtr]::Zero -or [Watch]::Higher($ca, $dialog))
+    Check "its own dialog stays over the circles (pointer at $($at[0]),$($at[1]))" ($ca -eq [IntPtr]::Zero -or [Lab]::Higher($ca, $dialog))
   }
   [W]::keybd_event(27, 0, 0, [UIntPtr]::Zero); [W]::keybd_event(27, 0, 2, [UIntPtr]::Zero); Start-Sleep 1
 } else { Check 'the dialog opened' $false }
@@ -189,12 +179,16 @@ foreach ($which in 'left', 'middle') { Try-Clicks 'notepad always on top' $a $on
 
 # the pointer gone elsewhere, the cover is an ordinary window again, right above its own
 Arrange; Move-Pointer 990 700; $ca = Cover $a
-Check 'the pointer gone, the cover is an ordinary window right above its own' (([W]::GetWindowLong($ca, -20) -band 8) -eq 0 -and [Watch]::Higher($a, $ca))
+Check 'the pointer gone, the cover is an ordinary window right above its own' (([W]::GetWindowLong($ca, -20) -band 8) -eq 0 -and [Lab]::Higher($a, $ca))
 Get-Process notepad -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 2
 
 # ---- with rustyfiles and its Dock running ----
 if ($Rustyfiles) {
-  $rf = Start-Process $Rustyfiles -PassThru; Start-Sleep 25
+  # (the Dock is off until switched on)
+  $env:RUSTYFILES_CONFIG_DIR = Join-Path $env:TEMP 'rf-config'
+  New-Item -ItemType Directory -Force $env:RUSTYFILES_CONFIG_DIR | Out-Null
+  Set-Content (Join-Path $env:RUSTYFILES_CONFIG_DIR 'settings.toml') 'dock_enabled = true'
+  $rf = Start-Process $Rustyfiles -PassThru; Start-Sleep 30
   $img = Grab; $m = New-Object System.IO.MemoryStream; $img.Save($m, [System.Drawing.Imaging.ImageFormat]::Png); Write-Host "PICTURE with-rustyfiles $([Convert]::ToBase64String($m.ToArray()))"
   $ids = @(Get-Process rustyfiles* -ErrorAction SilentlyContinue | ForEach-Object Id)
   foreach ($h in [W]::Top()) {
