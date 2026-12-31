@@ -124,8 +124,10 @@ function Seam($name, $h) {
   $inside = if ($left) { $r.Rt - 1 } else { $r.L }
   $outside = if ($left) { $r.Rt + 2 } else { $r.L - 3 }
   $img = Grab; $bad = @()
-  # (not the top row: nothing is painted there, so what differs along it is the window's own border)
-  for ($y = $r.T + 1; $y -lt $r.B; $y++) {
+  # (not the rows of the window's own border, a pixel at 100 % and two at 150 %: nothing is painted there, so what differs along
+  # them is the window itself)
+  $thin = [int][Math]::Ceiling([W]::GetDpiForWindow($h) / 96)
+  for ($y = $r.T + $thin; $y -lt $r.B; $y++) {
     $a = $img.GetPixel($inside, $y); $b = $img.GetPixel($outside, $y)
     if ([Math]::Abs($a.R - $b.R) + [Math]::Abs($a.G - $b.G) + [Math]::Abs($a.B - $b.B) -gt 9) { $bad += "$($y - $r.T)=$($a.R),$($a.G),$($a.B)/$($b.R),$($b.G),$($b.B)" }
   }
