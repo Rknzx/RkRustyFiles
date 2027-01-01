@@ -414,8 +414,19 @@ unsafe extern "system" fn light_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> L
     match m {
         // (the window the circles stand on keeps the keyboard)
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
-        WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_MOUSEMOVE | WM_LBUTTONUP | WM_RBUTTONUP => {
-            let (x, y) = (l.0 as i16 as i32, (l.0 >> 16) as i16 as i32);
+        WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_MOUSEMOVE | WM_LBUTTONUP | WM_RBUTTONUP | WM_TIMER => {
+            let (x, y, down) = match m {
+                WM_TIMER => {
+                    let mut at = POINT::default();
+                    // SAFETY: plain reads into a point
+                    unsafe {
+                        let _ = GetCursorPos(&mut at);
+                        let _ = ScreenToClient(h, &mut at);
+                        (at.x, at.y, button_down())
+                    }
+                }
+                _ => (l.0 as i16 as i32, (l.0 >> 16) as i16 as i32, w.0 & MK_LBUTTON.0 as usize != 0),
+            };
             // SAFETY: plain reads of the system's measures
             let slack = unsafe { (GetSystemMetrics(SM_CXDRAG), GetSystemMetrics(SM_CYDRAG)) };
             let asked = ALL.with(|all| {
@@ -425,13 +436,15 @@ unsafe extern "system" fn light_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> L
                 let asked = match m {
                     WM_RBUTTONUP if under.is_some() => return None,
                     WM_RBUTTONUP => Asked::Menu(x, y),
-                    WM_MOUSEMOVE => {
+                    // (the timer's, while held: a quick pull is out of the cover before a move over it is seen, and one in the
+                    // background hears of the mouse only while it is over itself)
+                    WM_TIMER | WM_MOUSEMOVE => {
                         let (from_x, from_y) = lights.held?;
-                        if w.0 & MK_LBUTTON.0 as usize != 0 && (x - from_x).abs() < slack.0 && (y - from_y).abs() < slack.1 {
+                        if down && (x - from_x).abs() < slack.0 && (y - from_y).abs() < slack.1 {
                             return None;
                         }
                         lights.held = None;
-                        if w.0 & MK_LBUTTON.0 as usize != 0 { Asked::Pull } else { Asked::LetGo }
+                        if down { Asked::Pull } else { Asked::LetGo }
                     }
                     WM_LBUTTONUP => {
                         // (only a press and a release on the same circle count)
@@ -462,18 +475,17 @@ unsafe extern "system" fn light_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> L
                         Asked::Do(kind) => act(target, kind),
                         Asked::Hold => {
                             SetCapture(h);
+                            SetTimer(Some(h), 1, 10, None);
                         }
                         Asked::Pull => {
-                            let _ = ReleaseCapture();
+                            let_go(h);
                             pull(target);
                         }
                         Asked::Clicked => {
-                            let _ = ReleaseCapture();
+                            let_go(h);
                             let _ = SetForegroundWindow(target);
                         }
-                        Asked::LetGo => {
-                            let _ = ReleaseCapture();
-                        }
+                        Asked::LetGo => let_go(h),
                         Asked::Menu(x, y) => {
                             let mut at = POINT { x, y };
                             let _ = ClientToScreen(h, &mut at);
@@ -489,6 +501,15 @@ unsafe extern "system" fn light_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> L
         }
         // SAFETY: the default handling of our own window's message
         _ => unsafe { DefWindowProcW(h, m, w, l) },
+    }
+}
+
+/// Ends a hold on a cover's bare part: the mouse, and the timer that watches it.
+fn let_go(h: HWND) {
+    // SAFETY: our own window's hold on the mouse, and its timer
+    unsafe {
+        let _ = ReleaseCapture();
+        let _ = KillTimer(Some(h), 1);
     }
 }
 
@@ -553,9 +574,7 @@ unsafe extern "system" fn dragging(_: HWND, _: u32, _: usize, _: u32) {
     let target = HWND(drag.target as *mut _);
     // SAFETY: plain reads (`info` states its own size), a message without pointers, and moves of the pulled window
     unsafe {
-        // (the physical button: a left-handed set-up has swapped them)
-        let button = if GetSystemMetrics(SM_SWAPBUTTON) != 0 { VK_RBUTTON } else { VK_LBUTTON };
-        let down = GetAsyncKeyState(button.0 as i32) < 0;
+        let down = button_down();
         let mut info = GUITHREADINFO { cbSize: size_of::<GUITHREADINFO>() as u32, ..Default::default() };
         let moving = drag.carried.is_none() && GetGUIThreadInfo(drag.thread, &mut info).is_ok() && info.flags.0 & GUI_INMOVESIZE.0 != 0;
         drag.started |= moving || MOVING.get() == drag.target;
@@ -606,6 +625,16 @@ unsafe extern "system" fn dragging(_: HWND, _: u32, _: usize, _: u32) {
 }
 
 /// Puts a window we move ourselves where the pointer holds it. Asked, not waited for: a slow program must not stall us.
+/// Whether the button that drags is down.
+fn button_down() -> bool {
+    // SAFETY: plain reads
+    unsafe {
+        // (the physical button: a left-handed set-up has swapped them)
+        let button = if GetSystemMetrics(SM_SWAPBUTTON) != 0 { VK_RBUTTON } else { VK_LBUTTON };
+        GetAsyncKeyState(button.0 as i32) < 0
+    }
+}
+
 fn carry(target: HWND, pointer: POINT, grip: POINT) {
     // SAFETY: a request without pointers
     let _ = unsafe { SetWindowPos(target, None, pointer.x - grip.x, pointer.y - grip.y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS) };
