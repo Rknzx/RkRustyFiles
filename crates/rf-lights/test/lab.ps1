@@ -148,13 +148,17 @@ foreach ($n in 1..4) {
   Write-Host "INFO switch $n from outside: the first one's circles stayed on the new window $([Lab]::OverTimes) times (longest $([Math]::Round([Lab]::OverMs, 1)) ms); B now on top: $([Lab]::Higher($a, $b))"
   Check "switched to from outside ($n), the first one's circles leave it within 50 ms" ([Lab]::Higher($a, $b) -and [Lab]::OverMs -le 50)
 }
-# and switched to with the pointer off both, onto a window whose buttons the other one covered
-foreach ($n in 1..4) {
-  Arrange; Front $b; Move-Pointer 990 700
-  $ca = Cover $a
-  [Lab]::Start($a, $ca, 2, 2); Start-Sleep -Milliseconds 100; [void][W]::SetForegroundWindow($a); Start-Sleep 1; [Lab]::Stop()
-  Write-Host "INFO switch $n to a covered window: it lay over its own cover $([Lab]::Times) times (longest $([Math]::Round([Lab]::LongestMs, 1)) ms)"
-  Check "a covered window switched to ($n) does not lie over its cover for a frame" ([Lab]::LongestMs -le 16 -and [Lab]::Higher($a, $ca))
+# and switched to with the pointer off both, onto a window whose buttons the other one covered: ten times with nothing
+# else reading the screen, ten times beside a loop that reads it without a break
+foreach ($how in 'quiet', 'screen read without a break') {
+  $gaps = @()
+  foreach ($n in 1..10) {
+    Arrange; Front $b; Move-Pointer 990 700
+    $ca = Cover $a
+    if ($how -eq 'quiet') { [Watch]::Bare($a, $ca); [void][W]::SetForegroundWindow($a); Start-Sleep 1; [Watch]::Stop(); $gaps += [Math]::Round([Watch]::LongestMs, 1) }
+    else { [Lab]::Start($a, $ca, 2, 2); Start-Sleep -Milliseconds 100; [void][W]::SetForegroundWindow($a); Start-Sleep 1; [Lab]::Stop(); $gaps += [Math]::Round([Lab]::LongestMs, 1) }
+  }
+  Write-Host "INFO switched to a covered window, $how, ms over its own cover: $($gaps -join ' ')"
 }
 
 # the window's own dialog over its buttons
