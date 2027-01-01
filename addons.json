@@ -1533,7 +1533,7 @@
     {
       "id": "trafficlights",
       "name": "Traffic Lights",
-      "version": "0.5.0",
+      "version": "0.5.1",
       "license": "MIT",
       "by": "community",
       "author": "Rknzx",
@@ -1546,9 +1546,9 @@
       "usage": "Open shows its window: turn it on or off, choose the colour of each button and the sign it shows under the pointer, set how big the circles are, the gap between them and how high each one sits, and pick a dark or light window.",
       "files": {
         "x64": {
-          "url": "https://github.com/Rknzx/RkRustyFiles/releases/download/addon-trafficlights-v0.5.0/trafficlights-0.5.0-x64.zip",
-          "sha256": "be9c71d0003d3025f5e29e0c99d566e0fbb5edce066036011c0492112bccf92b",
-          "size": 256707
+          "url": "https://github.com/Rknzx/RkRustyFiles/releases/download/addon-trafficlights-v0.5.1/trafficlights-0.5.1-x64.zip",
+          "sha256": "d6fbcf0f5fca21d64af8550a769a3e0ce214eeb9ce6bf71989f55311bf0dd1f8",
+          "size": 285580
         }
       }
     }
