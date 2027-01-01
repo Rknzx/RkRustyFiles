@@ -507,7 +507,10 @@ fn pull(target: HWND) {
         if thread == 0 {
             return;
         }
-        let joined = !store && AttachThreadInput(GetCurrentThreadId(), thread, true).as_bool();
+        // (a busy program would begin the move only once it wakes, the button long let go of and the release taken by us, and
+        // then follow the mouse until a click. So it is asked only if it answers now and the button is still down)
+        let ask = !store && SendMessageTimeoutW(target, WM_NULL, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG, 30, None).0 != 0 && button_down();
+        let joined = ask && AttachThreadInput(GetCurrentThreadId(), thread, true).as_bool();
         let (mut at, mut was) = (POINT::default(), RECT::default());
         let _ = GetCursorPos(&mut at);
         let _ = GetWindowRect(target, &mut was);
@@ -550,9 +553,7 @@ unsafe extern "system" fn dragging(_: HWND, _: u32, _: usize, _: u32) {
     let target = HWND(drag.target as *mut _);
     // SAFETY: plain reads (`info` states its own size), a message without pointers, and moves of the pulled window
     unsafe {
-        // (the physical button: a left-handed set-up has swapped them)
-        let button = if GetSystemMetrics(SM_SWAPBUTTON) != 0 { VK_RBUTTON } else { VK_LBUTTON };
-        let down = GetAsyncKeyState(button.0 as i32) < 0;
+        let down = button_down();
         let mut info = GUITHREADINFO { cbSize: size_of::<GUITHREADINFO>() as u32, ..Default::default() };
         let moving = drag.carried.is_none() && GetGUIThreadInfo(drag.thread, &mut info).is_ok() && info.flags.0 & GUI_INMOVESIZE.0 != 0;
         drag.started |= moving || MOVING.get() == drag.target;
@@ -603,6 +604,16 @@ unsafe extern "system" fn dragging(_: HWND, _: u32, _: usize, _: u32) {
 }
 
 /// Puts a window we move ourselves where the pointer holds it. Asked, not waited for: a slow program must not stall us.
+/// Whether the button that drags is down.
+fn button_down() -> bool {
+    // SAFETY: plain reads
+    unsafe {
+        // (the physical button: a left-handed set-up has swapped them)
+        let button = if GetSystemMetrics(SM_SWAPBUTTON) != 0 { VK_RBUTTON } else { VK_LBUTTON };
+        GetAsyncKeyState(button.0 as i32) < 0
+    }
+}
+
 fn carry(target: HWND, pointer: POINT, grip: POINT) {
     // SAFETY: a request without pointers
     let _ = unsafe { SetWindowPos(target, None, pointer.x - grip.x, pointer.y - grip.y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS) };
