@@ -18,11 +18,12 @@ foreach ($round in 1, 2) {
     Start-Process (Join-Path $dir 'trafficlights.exe') -ArgumentList '--start'; Start-Sleep 4
     $p = Start-Process powershell -ArgumentList '-NoProfile', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-File', $formScript -PassThru
     $h = [IntPtr]::Zero
-    for ($i = 0; $i -lt 60 -and $h -eq [IntPtr]::Zero; $i++) { Start-Sleep 1; $h = [W]::FindWindow($null, 'pull-dialog') }
+    for ($i = 0; $i -lt 60 -and $h -eq [IntPtr]::Zero; $i++) { Start-Sleep 1; $h = [W]::FindWindow([NullString]::Value, 'pull-dialog') }
     Start-Sleep 3; Front $h
+    if ($h -eq [IntPtr]::Zero) { Write-Host 'INFO the dialog never opened'; Write-Host 'RESULT 1 failed'; exit 1 }
     $took = 0
-    foreach ($n in 1..15) { $f = Frame $h; if (Pull $h ($f.Rt - 36) ($f.T + 12)) { $took++ } }
-    Write-Host "INFO $($pair[0]) add-on, round $round`: $took of 15 pulls moved the dialog"
+    foreach ($n in 1..25) { $f = Frame $h; if (Pull $h ($f.Rt - 36) ($f.T + 12)) { $took++ } }
+    Write-Host "INFO $($pair[0]) add-on, round $round`: $took of 25 pulls moved the dialog"
     Stop-Process -Id $p.Id -Force; Get-Process trafficlights -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 2
   }
 }

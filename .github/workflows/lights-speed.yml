@@ -139,7 +139,7 @@ jobs:
         run: cargo build --locked --release -p rf-lights
       - name: Look
         shell: pwsh
-        timeout-minutes: 15
+        timeout-minutes: 20
         run: |
           Invoke-WebRequest https://github.com/${{ github.repository }}/releases/download/addon-trafficlights-v0.5.0/trafficlights-0.5.0-x64.zip -OutFile before.zip
           Expand-Archive before.zip before
