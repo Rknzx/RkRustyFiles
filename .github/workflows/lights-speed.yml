@@ -121,7 +121,7 @@ jobs:
       matrix:
         os: [windows-latest, windows-2022]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
         with:
@@ -137,7 +137,7 @@ jobs:
           restore-keys: ${{ matrix.os }}-lab-${{ hashFiles('Cargo.lock') }}-
       - name: Build
         run: cargo build --locked --release -p rf-lights
-      - name: Look
+      - name: A busy window let go of
         shell: pwsh
         timeout-minutes: 30
         run: |
@@ -148,3 +148,18 @@ jobs:
           git checkout 08d32eb93bf5dfd7a6d1605e4ba232b2b0ddda16 -- crates/rf-lights/src/win.rs
           cargo build --locked --release -p rf-lights
           ./crates/rf-lights/test/flick.ps1 -Addon (Resolve-Path new.exe) -Before (Resolve-Path before/trafficlights.exe) -Earlier (Resolve-Path target/release/trafficlights.exe)
+      - name: Get the released rustyfiles
+        if: '!cancelled()'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download v1.3.141 -R $env:GITHUB_REPOSITORY -p rustyfiles-win-Portable.zip -D $env:RUNNER_TEMP
+          Expand-Archive (Join-Path $env:RUNNER_TEMP rustyfiles-win-Portable.zip) (Join-Path $env:RUNNER_TEMP rustyfiles)
+      - name: Clicks and switches
+        if: '!cancelled()'
+        shell: pwsh
+        timeout-minutes: 20
+        run: |
+          $rf = Get-ChildItem -Recurse -Depth 2 (Join-Path $env:RUNNER_TEMP rustyfiles) -Filter rustyfiles.exe | Sort-Object { $_.FullName.Length } | Select-Object -Last 1 -ExpandProperty FullName
+          ./crates/rf-lights/test/lab.ps1 -Addon (Resolve-Path new.exe) -Rustyfiles $rf

@@ -539,11 +539,6 @@ fn end_drag() {
     // SAFETY: our own timer
     let _ = unsafe { KillTimer(None, drag.timer) };
     if drag.carried.is_none() {
-        // (a program too busy to have begun the move yet still reads the button as down, as `pull` told it, and would begin a
-        // move that no release ever ends)
-        if !button_down() {
-            release_for_both();
-        }
         part(drag.thread);
     }
 }
@@ -555,7 +550,9 @@ unsafe extern "system" fn dragging(_: HWND, _: u32, _: usize, _: u32) {
     let target = HWND(drag.target as *mut _);
     // SAFETY: plain reads (`info` states its own size), a message without pointers, and moves of the pulled window
     unsafe {
-        let down = button_down();
+        // (the physical button: a left-handed set-up has swapped them)
+        let button = if GetSystemMetrics(SM_SWAPBUTTON) != 0 { VK_RBUTTON } else { VK_LBUTTON };
+        let down = GetAsyncKeyState(button.0 as i32) < 0;
         let mut info = GUITHREADINFO { cbSize: size_of::<GUITHREADINFO>() as u32, ..Default::default() };
         let moving = drag.carried.is_none() && GetGUIThreadInfo(drag.thread, &mut info).is_ok() && info.flags.0 & GUI_INMOVESIZE.0 != 0;
         drag.started |= moving || MOVING.get() == drag.target;
@@ -606,28 +603,6 @@ unsafe extern "system" fn dragging(_: HWND, _: u32, _: usize, _: u32) {
 }
 
 /// Puts a window we move ourselves where the pointer holds it. Asked, not waited for: a slow program must not stall us.
-/// Whether the button that drags is down.
-fn button_down() -> bool {
-    // SAFETY: plain reads
-    unsafe {
-        // (the physical button: a left-handed set-up has swapped them)
-        let button = if GetSystemMetrics(SM_SWAPBUTTON) != 0 { VK_RBUTTON } else { VK_LBUTTON };
-        GetAsyncKeyState(button.0 as i32) < 0
-    }
-}
-
-/// Marks the button up in the input the two threads share.
-fn release_for_both() {
-    let mut keys = [0u8; 256];
-    // SAFETY: our thread's key state, a copy of the size asked for
-    unsafe {
-        if GetKeyboardState(&mut keys).is_ok() {
-            keys[VK_LBUTTON.0 as usize] &= !0x80;
-            let _ = SetKeyboardState(&keys);
-        }
-    }
-}
-
 fn carry(target: HWND, pointer: POINT, grip: POINT) {
     // SAFETY: a request without pointers
     let _ = unsafe { SetWindowPos(target, None, pointer.x - grip.x, pointer.y - grip.y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS) };
@@ -1364,16 +1339,16 @@ fn stack(overlay: HWND, target: HWND, lifted: bool) {
     // SAFETY: plain window calls on live handles
     unsafe {
         let shown = IsWindowVisible(overlay).as_bool();
-        let place = |after: Option<HWND>| {
+        let put = |after: Option<HWND>| {
             let order = if after.is_some() { SET_WINDOW_POS_FLAGS(0) } else { SWP_NOZORDER };
             let _ = SetWindowPos(overlay, after, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW | order);
         };
         let (was, high) = (topmost(overlay), topmost(target));
         if lifted && !high {
             if !was {
-                place(Some(HWND_TOPMOST));
+                put(Some(HWND_TOPMOST));
             } else if !shown {
-                place(None);
+                put(None);
             }
             return;
         }
@@ -1381,11 +1356,11 @@ fn stack(overlay: HWND, target: HWND, lifted: bool) {
         if above == Some(overlay) && was == high {
             // (already in place; a new or hidden one there still has to be shown)
             if !shown {
-                place(None);
+                put(None);
             }
             return;
         }
-        place(Some(match above.filter(|&a| a != overlay && topmost(a) == high) {
+        put(Some(match above.filter(|&a| a != overlay && topmost(a) == high) {
             Some(a) => a,
             // (the uppermost of its own kind: HWND_NOTOPMOST brings a lifted cover down to there)
             None if high => HWND_TOPMOST,
