@@ -73,7 +73,10 @@ function Try-Clicks($name, $h, $x, $y, $which, $times = 12, [scriptblock]$betwee
   if ($o -eq [IntPtr]::Zero) { Check "$name has a cover" $false; return }
   $r = Rect $o; $d = Dots $h
   [void][W]::SetCursorPos($x, $y); Start-Sleep -Milliseconds 500
-  if (-not $d.red) { Check "$name shows a red circle" $false; return }
+  if (-not $d.red) {
+    $f = Frame $h; Write-Host "INFO no red: window $($f.L),$($f.T),$($f.Rt),$($f.B), cover $($r.L),$($r.T),$($r.Rt),$($r.B), front $([W]::Class([W]::GetForegroundWindow()))"
+    Picture "no-red" $h; Check "$name shows a red circle" $false; return
+  }
   [Lab]::Start($h, $o, $d.red[0], $d.red[1])
   Start-Sleep -Milliseconds 200
   foreach ($n in 1..$times) { Click $which; Start-Sleep -Milliseconds 250; & $between; Start-Sleep -Milliseconds 250 }

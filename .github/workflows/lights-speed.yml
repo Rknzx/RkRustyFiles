@@ -121,7 +121,7 @@ jobs:
       matrix:
         os: [windows-latest, windows-2022]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 75
+    timeout-minutes: 100
     steps:
       - uses: actions/checkout@v4
         with:
@@ -137,17 +137,6 @@ jobs:
           restore-keys: ${{ matrix.os }}-lab-${{ hashFiles('Cargo.lock') }}-
       - name: Build
         run: cargo build --locked --release -p rf-lights
-      - name: A busy window let go of
-        shell: pwsh
-        timeout-minutes: 30
-        run: |
-          Invoke-WebRequest https://github.com/${{ github.repository }}/releases/download/addon-trafficlights-v0.5.0/trafficlights-0.5.0-x64.zip -OutFile before.zip
-          Expand-Archive before.zip before
-          Copy-Item target/release/trafficlights.exe new.exe
-          git fetch --depth=1 origin 975490279a0c8453115516fbc32c0aa30e6fa8e4
-          git checkout 975490279a0c8453115516fbc32c0aa30e6fa8e4 -- crates/rf-lights/src/win.rs
-          cargo build --locked --release -p rf-lights
-          ./crates/rf-lights/test/flick.ps1 -Addon (Resolve-Path new.exe) -Before (Resolve-Path before/trafficlights.exe) -Earlier (Resolve-Path target/release/trafficlights.exe)
       - name: Get the released rustyfiles
         if: '!cancelled()'
         shell: pwsh
@@ -156,6 +145,24 @@ jobs:
         run: |
           gh release download v1.3.141 -R $env:GITHUB_REPOSITORY -p rustyfiles-win-Portable.zip -D $env:RUNNER_TEMP
           Expand-Archive (Join-Path $env:RUNNER_TEMP rustyfiles-win-Portable.zip) (Join-Path $env:RUNNER_TEMP rustyfiles)
+      - name: Clicks and switches, on a fresh machine
+        if: '!cancelled()'
+        shell: pwsh
+        timeout-minutes: 20
+        run: |
+          $rf = Get-ChildItem -Recurse -Depth 2 (Join-Path $env:RUNNER_TEMP rustyfiles) -Filter rustyfiles.exe | Sort-Object { $_.FullName.Length } | Select-Object -Last 1 -ExpandProperty FullName
+          ./crates/rf-lights/test/lab.ps1 -Addon (Resolve-Path target/release/trafficlights.exe) -Rustyfiles $rf
+      - name: A busy window let go of
+        shell: pwsh
+        timeout-minutes: 45
+        run: |
+          Invoke-WebRequest https://github.com/${{ github.repository }}/releases/download/addon-trafficlights-v0.5.0/trafficlights-0.5.0-x64.zip -OutFile before.zip
+          Expand-Archive before.zip before
+          Copy-Item target/release/trafficlights.exe new.exe
+          git fetch --depth=1 origin 975490279a0c8453115516fbc32c0aa30e6fa8e4
+          git checkout 975490279a0c8453115516fbc32c0aa30e6fa8e4 -- crates/rf-lights/src/win.rs
+          cargo build --locked --release -p rf-lights
+          ./crates/rf-lights/test/flick.ps1 -Addon (Resolve-Path new.exe) -Before (Resolve-Path before/trafficlights.exe) -Earlier (Resolve-Path target/release/trafficlights.exe)
       - name: Clicks and switches
         if: '!cancelled()'
         shell: pwsh

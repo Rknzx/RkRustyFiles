@@ -86,14 +86,14 @@ foreach ($pair in @(@('released', $Before), @('earlier', $Earlier), @('new', $Ad
   Start-Sleep 3
   [void][W]::MoveWindow($o, 200, 160, 620, 360, $true); Front $o; $at = Bare $o
   # the program wakes at every moment around the release: before it, during the 150 ms the add-on still waits, and after
-  foreach ($sleep in 310, 340, 365, 385, 405, 425, 445, 465, 485, 505, 530, 570) {
+  foreach ($sleep in 465, 485, 495, 505, 515, 525) {
     $stuck = 0
-    foreach ($n in 1..6) {
+    foreach ($n in 1..20) {
       [void][W]::MoveWindow($o, 200, 160, 620, 360, $true); [void][W]::SetForegroundWindow($o); Start-Sleep -Milliseconds 700
       [void][W]::PostMessage($o, 0x8001, [IntPtr]$sleep, [IntPtr]::Zero)
       if (-not (Flick $o $at 0)) { $stuck++ }
     }
-    Write-Host "INFO $($pair[0]) add-on, program silent for $sleep ms: stuck to the mouse $stuck of 6 times"
+    Write-Host "INFO $($pair[0]) add-on, program silent for $sleep ms: stuck to the mouse $stuck of 20 times"
   }
   Stop-Process -Id $p.Id -Force; Get-Process trafficlights -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 2
 }
