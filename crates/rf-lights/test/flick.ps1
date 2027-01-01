@@ -38,10 +38,11 @@ function Bare($h) {
   if ($clock.ElapsedMilliseconds -gt 2000) { Write-Host "INFO the circles were seen only after $($clock.ElapsedMilliseconds) ms" }
   @(($d.yellow[0] - 40), $d.yellow[1])
 }
-function Flick($h, $at) {
+function Flick($h, $at, $held) {
   MoveTo $at[0] $at[1]; Start-Sleep -Milliseconds 300
   [W]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero)
   MoveTo ($at[0] - 20) ($at[1] + 20); MoveTo ($at[0] - 40) ($at[1] + 40)
+  if ($held) { Start-Sleep -Milliseconds $held }
   [W]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
   Start-Sleep -Milliseconds 1500
   $let = Rect $h
@@ -58,11 +59,10 @@ Add-Type -ReferencedAssemblies System.Windows.Forms, System.Drawing @'
 using System; using System.Drawing; using System.Windows.Forms; using System.Threading;
 public class Busy : Form {
   public Busy() { Text = "stress-busy"; FormBorderStyle = FormBorderStyle.None; StartPosition = FormStartPosition.Manual; Location = new Point(200, 160); Size = new Size(620, 360); BackColor = Color.FromArgb(40, 40, 90);
-    var t = new System.Windows.Forms.Timer(); t.Interval = 500; t.Tick += (s, e) => Thread.Sleep(900);
-    var first = new System.Windows.Forms.Timer(); first.Interval = 3000; first.Tick += (s, e) => { first.Stop(); t.Start(); };
-    Shown += (s, e) => first.Start(); }
+  }
   protected override CreateParams CreateParams { get { var p = base.CreateParams; p.Style |= 0x000B0000; return p; } }
   protected override void WndProc(ref Message m) {
+    if (m.Msg == 0x8001) { Thread.Sleep(900); return; }
     if (m.Msg == 0x84) { long l = (long)m.LParam; var p = PointToClient(new Point(unchecked((short)l), unchecked((short)(l >> 16))));
       if (p.Y >= 0 && p.Y < 32) { int from = ClientSize.Width - p.X; m.Result = (IntPtr)(from <= 0 ? 0 : from <= 46 ? 20 : from <= 92 ? 9 : from <= 138 ? 8 : 2); return; } }
     base.WndProc(ref m);
@@ -74,26 +74,26 @@ public class Busy : Form {
 
 [void][W]::SystemParametersInfo(0x25, 1, [IntPtr]::Zero, 2)
 Write-Host "INFO Windows build $([Environment]::OSVersion.Version.Build)"
-foreach ($round in 1, 2) {
-  foreach ($pair in @(@('released', $Before), @('new', $Addon))) {
-    $dir = Join-Path $env:TEMP "addons\trafficlights\$($pair[0])$round"
-    New-Item -ItemType Directory -Force $dir | Out-Null
-    Copy-Item $pair[1] (Join-Path $dir 'trafficlights.exe')
-    Start-Process (Join-Path $dir 'trafficlights.exe') -ArgumentList '--start'; Start-Sleep 4
-    $p = Start-Process powershell -ArgumentList '-NoProfile', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-File', $busyScript -PassThru
-    [void](Until { (ByTitle 'stress-busy') -ne [IntPtr]::Zero } 90000)
-    $o = ByTitle 'stress-busy'
-    [void](Until { (Cover $o) -ne [IntPtr]::Zero } 10000)
-    Start-Sleep 5
-    [void][W]::MoveWindow($o, 200, 160, 620, 360, $true); Front $o; $at = Bare $o
+foreach ($pair in @(@('released', $Before), @('new', $Addon))) {
+  $dir = Join-Path $env:TEMP "addons\trafficlights\$($pair[0])"
+  New-Item -ItemType Directory -Force $dir | Out-Null
+  Copy-Item $pair[1] (Join-Path $dir 'trafficlights.exe')
+  Start-Process (Join-Path $dir 'trafficlights.exe') -ArgumentList '--start'; Start-Sleep 4
+  $p = Start-Process powershell -ArgumentList '-NoProfile', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-File', $busyScript -PassThru
+  [void](Until { (ByTitle 'stress-busy') -ne [IntPtr]::Zero } 90000)
+  $o = ByTitle 'stress-busy'
+  [void](Until { (Cover $o) -ne [IntPtr]::Zero } 10000)
+  Start-Sleep 3
+  [void][W]::MoveWindow($o, 200, 160, 620, 360, $true); Front $o; $at = Bare $o
+  foreach ($held in 0, 5, 20, 60, 140, 300) {
     $stuck = 0
-    foreach ($n in 1..60) {
-      [void][W]::MoveWindow($o, 200, 160, 620, 360, $true); [void][W]::SetForegroundWindow($o)
-      Start-Sleep -Milliseconds (Get-Random -Maximum 1400)
-      if (-not (Flick $o $at)) { $stuck++; Write-Host "INFO stuck at flick $n" }
+    foreach ($n in 1..8) {
+      [void][W]::MoveWindow($o, 200, 160, 620, 360, $true); [void][W]::SetForegroundWindow($o); Start-Sleep -Milliseconds 400
+      [void][W]::PostMessage($o, 0x8001, [IntPtr]::Zero, [IntPtr]::Zero); Start-Sleep -Milliseconds 60
+      if (-not (Flick $o $at $held)) { $stuck++ }
     }
-    Write-Host "INFO $($pair[0]) add-on, round $round`: stuck to the mouse after $stuck of 60 flicks"
-    Stop-Process -Id $p.Id -Force; Get-Process trafficlights -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 2
+    Write-Host "INFO $($pair[0]) add-on, let go after $held ms: stuck to the mouse $stuck of 8 times"
   }
+  Stop-Process -Id $p.Id -Force; Get-Process trafficlights -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 2
 }
 Write-Host 'RESULT 0 failed'

@@ -10,7 +10,7 @@ use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Security::{GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TokenIntegrityLevel};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::SystemServices::MK_LBUTTON;
-use windows::Win32::System::Threading::{AttachThreadInput, CreateMutexW, GetCurrentProcess, GetCurrentThread, GetCurrentThreadId, OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32, PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_STATE, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, ProcessPowerThrottling, QueryFullProcessImageNameW, SetProcessInformation, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL, THREAD_PRIORITY_TIME_CRITICAL, WaitForSingleObject};
+use windows::Win32::System::Threading::{AttachThreadInput, CreateMutexW, GetCurrentProcess, GetCurrentThread, GetCurrentThreadId, OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32, PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_STATE, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, ProcessPowerThrottling, QueryFullProcessImageNameW, SetProcessInformation, SetThreadPriority, THREAD_PRIORITY_NORMAL, THREAD_PRIORITY_TIME_CRITICAL, WaitForSingleObject};
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook};
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, GetSystemMetricsForDpi, SetProcessDpiAwarenessContext};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, GetKeyboardState, ReleaseCapture, SetCapture, SetKeyboardState, VK_LBUTTON, VK_RBUTTON};
@@ -324,9 +324,6 @@ pub fn run() {
         let version = wide(env!("CARGO_PKG_VERSION"));
         let Ok(control) = CreateWindowExW(WS_EX_TOOLWINDOW, CONTROL, PCWSTR(version.as_ptr()), WS_POPUP, 0, 0, 0, 0, None, None, Some(module.into()), None) else { return };
         start_reader(control);
-        // (a switch is followed within a moment also while other programs, a recorder say, keep the processor busy: this thread
-        // sleeps nearly always and does little when woken. The reader stays at the usual priority)
-        hurry(false);
         SetTimer(Some(control), 1, EVERY_MS, None);
         SetTimer(Some(control), 2, 3000, None);
         if let Ok(own) = std::env::current_exe().and_then(std::fs::canonicalize) {
@@ -542,6 +539,11 @@ fn end_drag() {
     // SAFETY: our own timer
     let _ = unsafe { KillTimer(None, drag.timer) };
     if drag.carried.is_none() {
+        // (a program too busy to have begun the move yet still reads the button as down, as `pull` told it, and would begin a
+        // move that no release ever ends)
+        if !button_down() {
+            release_for_both();
+        }
         part(drag.thread);
     }
 }
@@ -553,9 +555,7 @@ unsafe extern "system" fn dragging(_: HWND, _: u32, _: usize, _: u32) {
     let target = HWND(drag.target as *mut _);
     // SAFETY: plain reads (`info` states its own size), a message without pointers, and moves of the pulled window
     unsafe {
-        // (the physical button: a left-handed set-up has swapped them)
-        let button = if GetSystemMetrics(SM_SWAPBUTTON) != 0 { VK_RBUTTON } else { VK_LBUTTON };
-        let down = GetAsyncKeyState(button.0 as i32) < 0;
+        let down = button_down();
         let mut info = GUITHREADINFO { cbSize: size_of::<GUITHREADINFO>() as u32, ..Default::default() };
         let moving = drag.carried.is_none() && GetGUIThreadInfo(drag.thread, &mut info).is_ok() && info.flags.0 & GUI_INMOVESIZE.0 != 0;
         drag.started |= moving || MOVING.get() == drag.target;
@@ -606,6 +606,28 @@ unsafe extern "system" fn dragging(_: HWND, _: u32, _: usize, _: u32) {
 }
 
 /// Puts a window we move ourselves where the pointer holds it. Asked, not waited for: a slow program must not stall us.
+/// Whether the button that drags is down.
+fn button_down() -> bool {
+    // SAFETY: plain reads
+    unsafe {
+        // (the physical button: a left-handed set-up has swapped them)
+        let button = if GetSystemMetrics(SM_SWAPBUTTON) != 0 { VK_RBUTTON } else { VK_LBUTTON };
+        GetAsyncKeyState(button.0 as i32) < 0
+    }
+}
+
+/// Marks the button up in the input the two threads share.
+fn release_for_both() {
+    let mut keys = [0u8; 256];
+    // SAFETY: our thread's key state, a copy of the size asked for
+    unsafe {
+        if GetKeyboardState(&mut keys).is_ok() {
+            keys[VK_LBUTTON.0 as usize] &= !0x80;
+            let _ = SetKeyboardState(&keys);
+        }
+    }
+}
+
 fn carry(target: HWND, pointer: POINT, grip: POINT) {
     // SAFETY: a request without pointers
     let _ = unsafe { SetWindowPos(target, None, pointer.x - grip.x, pointer.y - grip.y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS) };
@@ -744,7 +766,7 @@ fn end_move() {
 /// While a window is moved this thread goes before others, so that a busy computer does not hold the circles back.
 fn hurry(on: bool) {
     // SAFETY: the priority of our own thread
-    let _ = unsafe { SetThreadPriority(GetCurrentThread(), if on { THREAD_PRIORITY_TIME_CRITICAL } else { THREAD_PRIORITY_ABOVE_NORMAL }) };
+    let _ = unsafe { SetThreadPriority(GetCurrentThread(), if on { THREAD_PRIORITY_TIME_CRITICAL } else { THREAD_PRIORITY_NORMAL }) };
 }
 
 fn set_bare(h: HWND, bare: bool) {
