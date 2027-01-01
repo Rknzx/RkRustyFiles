@@ -114,8 +114,9 @@ struct Lights {
     back: Vec<u32>,
     /// When the title bar's colour was last looked for.
     read: Option<Instant>,
-    /// It has not been seen yet, or is being read.
+    /// No colour has been read for it yet.
     unread: bool,
+    /// The reader has been asked for its colour and has not answered.
     reading: bool,
     drawn: Option<Picture>,
     /// The buttons are ones Windows draws itself, which can be switched off.

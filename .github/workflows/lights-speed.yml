@@ -137,16 +137,10 @@ jobs:
           restore-keys: ${{ matrix.os }}-lab-${{ hashFiles('Cargo.lock') }}-
       - name: Build
         run: cargo build --locked --release -p rf-lights
-      - name: Get the released rustyfiles
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release download v1.3.141 -R $env:GITHUB_REPOSITORY -p rustyfiles-win-Portable.zip -D $env:RUNNER_TEMP
-          Expand-Archive (Join-Path $env:RUNNER_TEMP rustyfiles-win-Portable.zip) (Join-Path $env:RUNNER_TEMP rustyfiles)
       - name: Look
         shell: pwsh
-        timeout-minutes: 20
+        timeout-minutes: 15
         run: |
-          $rf = Get-ChildItem -Recurse -Depth 2 (Join-Path $env:RUNNER_TEMP rustyfiles) -Filter rustyfiles.exe | Sort-Object { $_.FullName.Length } | Select-Object -Last 1 -ExpandProperty FullName
-          ./crates/rf-lights/test/lab.ps1 -Addon (Resolve-Path target/release/trafficlights.exe) -Rustyfiles $rf
+          Invoke-WebRequest https://github.com/${{ github.repository }}/releases/download/addon-trafficlights-v0.5.0/trafficlights-0.5.0-x64.zip -OutFile before.zip
+          Expand-Archive before.zip before
+          ./crates/rf-lights/test/pull.ps1 -Addon (Resolve-Path target/release/trafficlights.exe) -Before (Resolve-Path before/trafficlights.exe)

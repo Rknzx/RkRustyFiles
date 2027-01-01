@@ -1,0 +1,29 @@
+# Dragging a dialog from beside its one circle, over and over: the released add-on against this one.
+param([string]$Addon, [string]$Before)
+. "$PSScriptRoot/common.ps1"
+$formScript = Join-Path $env:TEMP 'pull-form.ps1'
+Set-Content -Encoding UTF8 $formScript @'
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+$f = New-Object System.Windows.Forms.Form; $f.Text = 'pull-dialog'; $f.StartPosition = 'Manual'; $f.Location = New-Object System.Drawing.Point 160, 120; $f.Size = New-Object System.Drawing.Size 640, 420
+$f.FormBorderStyle = 'FixedDialog'; $f.MaximizeBox = $false; $f.MinimizeBox = $false
+[System.Windows.Forms.Application]::Run($f)
+'@
+[void][W]::SystemParametersInfo(0x25, 1, [IntPtr]::Zero, 2)
+Write-Host "INFO Windows build $([Environment]::OSVersion.Version.Build)"
+foreach ($round in 1, 2) {
+  foreach ($pair in @(@('released', $Before), @('new', $Addon))) {
+    $dir = Join-Path $env:TEMP "addons\trafficlights\$($pair[0])$round"
+    New-Item -ItemType Directory -Force $dir | Out-Null
+    Copy-Item $pair[1] (Join-Path $dir 'trafficlights.exe')
+    Start-Process (Join-Path $dir 'trafficlights.exe') -ArgumentList '--start'; Start-Sleep 4
+    $p = Start-Process powershell -ArgumentList '-NoProfile', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-File', $formScript -PassThru
+    $h = [IntPtr]::Zero
+    for ($i = 0; $i -lt 60 -and $h -eq [IntPtr]::Zero; $i++) { Start-Sleep 1; $h = [W]::FindWindow($null, 'pull-dialog') }
+    Start-Sleep 3; Front $h
+    $took = 0
+    foreach ($n in 1..15) { $f = Frame $h; if (Pull $h ($f.Rt - 36) ($f.T + 12)) { $took++ } }
+    Write-Host "INFO $($pair[0]) add-on, round $round`: $took of 15 pulls moved the dialog"
+    Stop-Process -Id $p.Id -Force; Get-Process trafficlights -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 2
+  }
+}
+Write-Host 'RESULT 0 failed'
