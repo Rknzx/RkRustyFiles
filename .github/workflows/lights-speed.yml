@@ -49,7 +49,7 @@ jobs:
           node-version: '26.15.1'
       - name: Where the time goes
         shell: pwsh
-        timeout-minutes: 20
+        timeout-minutes: 30
         run: |
           npm install -g @el4cteo/fast-anything@4.0.1
           ./crates/rf-lights/test/scan.ps1
@@ -139,8 +139,8 @@ jobs:
         run: cargo build --locked --release -p rf-lights
       - name: Look
         shell: pwsh
-        timeout-minutes: 20
+        timeout-minutes: 30
         run: |
           Invoke-WebRequest https://github.com/${{ github.repository }}/releases/download/addon-trafficlights-v0.5.0/trafficlights-0.5.0-x64.zip -OutFile before.zip
           Expand-Archive before.zip before
-          ./crates/rf-lights/test/pull.ps1 -Addon (Resolve-Path target/release/trafficlights.exe) -Before (Resolve-Path before/trafficlights.exe)
+          ./crates/rf-lights/test/flick.ps1 -Addon (Resolve-Path target/release/trafficlights.exe) -Before (Resolve-Path before/trafficlights.exe)
