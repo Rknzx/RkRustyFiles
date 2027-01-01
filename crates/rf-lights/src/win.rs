@@ -10,7 +10,7 @@ use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Security::{GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TokenIntegrityLevel};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::SystemServices::MK_LBUTTON;
-use windows::Win32::System::Threading::{AttachThreadInput, CreateMutexW, GetCurrentProcess, GetCurrentThread, GetCurrentThreadId, OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32, PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_STATE, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, ProcessPowerThrottling, QueryFullProcessImageNameW, SetProcessInformation, SetThreadPriority, THREAD_PRIORITY_NORMAL, THREAD_PRIORITY_TIME_CRITICAL, WaitForSingleObject};
+use windows::Win32::System::Threading::{AttachThreadInput, CreateMutexW, GetCurrentProcess, GetCurrentThread, GetCurrentThreadId, OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32, PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_STATE, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, ProcessPowerThrottling, QueryFullProcessImageNameW, SetProcessInformation, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL, THREAD_PRIORITY_TIME_CRITICAL, WaitForSingleObject};
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook};
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, GetSystemMetricsForDpi, SetProcessDpiAwarenessContext};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, GetKeyboardState, ReleaseCapture, SetCapture, SetKeyboardState, VK_LBUTTON, VK_RBUTTON};
@@ -323,6 +323,9 @@ pub fn run() {
         let version = wide(env!("CARGO_PKG_VERSION"));
         let Ok(control) = CreateWindowExW(WS_EX_TOOLWINDOW, CONTROL, PCWSTR(version.as_ptr()), WS_POPUP, 0, 0, 0, 0, None, None, Some(module.into()), None) else { return };
         start_reader(control);
+        // (a switch is followed within a moment also while other programs, a recorder say, keep the processor busy: this thread
+        // sleeps nearly always and does little when woken. The reader stays at the usual priority)
+        hurry(false);
         SetTimer(Some(control), 1, EVERY_MS, None);
         SetTimer(Some(control), 2, 3000, None);
         if let Ok(own) = std::env::current_exe().and_then(std::fs::canonicalize) {
@@ -740,7 +743,7 @@ fn end_move() {
 /// While a window is moved this thread goes before others, so that a busy computer does not hold the circles back.
 fn hurry(on: bool) {
     // SAFETY: the priority of our own thread
-    let _ = unsafe { SetThreadPriority(GetCurrentThread(), if on { THREAD_PRIORITY_TIME_CRITICAL } else { THREAD_PRIORITY_NORMAL }) };
+    let _ = unsafe { SetThreadPriority(GetCurrentThread(), if on { THREAD_PRIORITY_TIME_CRITICAL } else { THREAD_PRIORITY_ABOVE_NORMAL }) };
 }
 
 fn set_bare(h: HWND, bare: bool) {
