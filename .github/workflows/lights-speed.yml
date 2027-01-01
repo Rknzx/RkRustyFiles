@@ -144,8 +144,8 @@ jobs:
           Invoke-WebRequest https://github.com/${{ github.repository }}/releases/download/addon-trafficlights-v0.5.0/trafficlights-0.5.0-x64.zip -OutFile before.zip
           Expand-Archive before.zip before
           Copy-Item target/release/trafficlights.exe new.exe
-          git fetch --depth=1 origin 08d32eb93bf5dfd7a6d1605e4ba232b2b0ddda16
-          git checkout 08d32eb93bf5dfd7a6d1605e4ba232b2b0ddda16 -- crates/rf-lights/src/win.rs
+          git fetch --depth=1 origin 975490279a0c8453115516fbc32c0aa30e6fa8e4
+          git checkout 975490279a0c8453115516fbc32c0aa30e6fa8e4 -- crates/rf-lights/src/win.rs
           cargo build --locked --release -p rf-lights
           ./crates/rf-lights/test/flick.ps1 -Addon (Resolve-Path new.exe) -Before (Resolve-Path before/trafficlights.exe) -Earlier (Resolve-Path target/release/trafficlights.exe)
       - name: Get the released rustyfiles
