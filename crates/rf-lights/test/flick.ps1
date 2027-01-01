@@ -1,5 +1,5 @@
 # A busy program's window, pulled and let go of in a hurry, over and over: the released add-on against this one.
-param([string]$Addon, [string]$Before)
+param([string]$Addon, [string]$Before, [string]$Earlier)
 . "$PSScriptRoot/common.ps1"
 function ByTitle($title) { [W]::FindWindow([NullString]::Value, $title) }
 function Until([scriptblock]$what, $limit = 5000) {
@@ -62,7 +62,7 @@ public class Busy : Form {
   }
   protected override CreateParams CreateParams { get { var p = base.CreateParams; p.Style |= 0x000B0000; return p; } }
   protected override void WndProc(ref Message m) {
-    if (m.Msg == 0x8001) { Thread.Sleep(900); return; }
+    if (m.Msg == 0x8001) { Thread.Sleep((int)m.WParam); return; }
     if (m.Msg == 0x84) { long l = (long)m.LParam; var p = PointToClient(new Point(unchecked((short)l), unchecked((short)(l >> 16))));
       if (p.Y >= 0 && p.Y < 32) { int from = ClientSize.Width - p.X; m.Result = (IntPtr)(from <= 0 ? 0 : from <= 46 ? 20 : from <= 92 ? 9 : from <= 138 ? 8 : 2); return; } }
     base.WndProc(ref m);
@@ -74,7 +74,7 @@ public class Busy : Form {
 
 [void][W]::SystemParametersInfo(0x25, 1, [IntPtr]::Zero, 2)
 Write-Host "INFO Windows build $([Environment]::OSVersion.Version.Build)"
-foreach ($pair in @(@('released', $Before), @('new', $Addon))) {
+foreach ($pair in @(@('released', $Before), @('earlier', $Earlier), @('new', $Addon))) {
   $dir = Join-Path $env:TEMP "addons\trafficlights\$($pair[0])"
   New-Item -ItemType Directory -Force $dir | Out-Null
   Copy-Item $pair[1] (Join-Path $dir 'trafficlights.exe')
@@ -85,14 +85,15 @@ foreach ($pair in @(@('released', $Before), @('new', $Addon))) {
   [void](Until { (Cover $o) -ne [IntPtr]::Zero } 10000)
   Start-Sleep 3
   [void][W]::MoveWindow($o, 200, 160, 620, 360, $true); Front $o; $at = Bare $o
-  foreach ($held in 0, 5, 20, 60, 140, 300) {
+  # the program wakes at every moment around the release: before it, during the 150 ms the add-on still waits, and after
+  foreach ($sleep in 310, 340, 365, 385, 405, 425, 445, 465, 485, 505, 530, 570) {
     $stuck = 0
-    foreach ($n in 1..8) {
-      [void][W]::MoveWindow($o, 200, 160, 620, 360, $true); [void][W]::SetForegroundWindow($o); Start-Sleep -Milliseconds 400
-      [void][W]::PostMessage($o, 0x8001, [IntPtr]::Zero, [IntPtr]::Zero); Start-Sleep -Milliseconds 60
-      if (-not (Flick $o $at $held)) { $stuck++ }
+    foreach ($n in 1..6) {
+      [void][W]::MoveWindow($o, 200, 160, 620, 360, $true); [void][W]::SetForegroundWindow($o); Start-Sleep -Milliseconds 700
+      [void][W]::PostMessage($o, 0x8001, [IntPtr]$sleep, [IntPtr]::Zero)
+      if (-not (Flick $o $at 0)) { $stuck++ }
     }
-    Write-Host "INFO $($pair[0]) add-on, let go after $held ms: stuck to the mouse $stuck of 8 times"
+    Write-Host "INFO $($pair[0]) add-on, program silent for $sleep ms: stuck to the mouse $stuck of 6 times"
   }
   Stop-Process -Id $p.Id -Force; Get-Process trafficlights -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 2
 }
