@@ -1,6 +1,17 @@
 # Dragging a dialog from beside its one circle, over and over: the released add-on against this one.
 param([string]$Addon, [string]$Before)
 . "$PSScriptRoot/common.ps1"
+# a quick pull: the pointer is out of the cover at its first step
+function Flick($h, $x, $y) {
+  $was = Rect $h
+  MoveTo $x $y; Start-Sleep -Milliseconds 300
+  [W]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 150
+  for ($i = 1; $i -le 6; $i++) { MoveTo ($x - $i * 40) ($y + $i * 45); Start-Sleep -Milliseconds 20 }
+  [W]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 800
+  $now = Rect $h
+  [void][W]::MoveWindow($h, $was.L, $was.T, $was.Rt - $was.L, $was.B - $was.T, $true); Start-Sleep 1
+  [Math]::Abs($now.L - $was.L) -gt 30 -or [Math]::Abs($now.T - $was.T) -gt 30
+}
 $formScript = Join-Path $env:TEMP 'pull-form.ps1'
 Set-Content -Encoding UTF8 $formScript @'
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
@@ -24,6 +35,9 @@ foreach ($round in 1, 2) {
     $took = 0
     foreach ($n in 1..25) { $f = Frame $h; if (Pull $h ($f.Rt - 36) ($f.T + 12)) { $took++ } }
     Write-Host "INFO $($pair[0]) add-on, round $round`: $took of 25 pulls moved the dialog"
+    $took = 0
+    foreach ($n in 1..10) { $f = Frame $h; if (Flick $h ($f.Rt - 36) ($f.T + 12)) { $took++ } }
+    Write-Host "INFO $($pair[0]) add-on, round $round`: $took of 10 quick pulls moved the dialog"
     Stop-Process -Id $p.Id -Force; Get-Process trafficlights -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 2
   }
 }
